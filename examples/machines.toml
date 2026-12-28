@@ -1,0 +1,45 @@
+# Copy to ~/.config/pud/machines.toml. A machine with no ssh is this one.
+
+[[machine]]
+name = "laptop"
+budget = 1            # the owner works here
+heavy = 1             # one build or headless browser at a time (the default under 32 GB)
+                      # heavy = 0: sessions only, never builds or browsers
+tags = ["local"]      # --needs local keeps browser and dev-server work here
+
+[[machine]]
+name = "desktop"
+ssh = "desktop"       # an ssh_config Host, or user@host
+run_mem_gb = 12       # most memory one pud run may use (default: what is free, at most 75% of it over the heavy budget; 0: no cap)
+# run_disk_gb = 10      # about the most disk pud's copies may use there (the default; 0: no cap)
+# run_hosts = ["github.com"]   # hosts a jailed pud run may reach besides the package registries
+min_free_gb = 15      # warn under this much free disk (the default; 0: never). Nothing is refused
+login = "manual"      # its key needs a touch: only pud login desktop connects, the rest share it
+budget = 1
+
+[[machine]]
+name = "server"
+ssh = "server"        # runs the agent harness; budget defaults to its size
+# path = ["~/.local/bin"]      # first on the PATH of pud's commands there: ssh reads no profile. A jailed run can read all in them
+# Claude config dirs whose sessions pud ls reads there; this is the default (claude, claudejail).
+# claude_dirs = ["~/.claude", "~/.local/state/claude-home/.claude"]
+
+# One that only comes in, with an ssh key whose forced command is pud as phone (pud --help, "as:"). It is in no list of
+# machines and reaches only the sessions here. send lets it have the agents here do whatever they may do.
+# [[machine]]
+# name = "phone"
+# allow = ["ls", "read", "chat", "send", "interrupt", "answer"]
+
+# pud watch pushes to ntfy. Never put the token here: it is read from $PUD_NTFY_TOKEN or token_file.
+# [ntfy]
+# url = "https://ntfy.example"      # the server; or a topic URL https://ntfy.example/<topic>
+# topic = "agents"
+# token_file = "~/.config/ntfy/pud-token"   # the default; mode 600
+# wg_ip = "10.0.0.1"                # tried first; the url's name is the fallback
+
+# pud sweep looks for these directory names too, besides target, node_modules, build, dist, .venv, ...
+# [sweep]
+# names = ["out"]
+# days = 14             # unused this long (the default)
+# merged_days = 2       # and in a worktree whose work is merged
+# cargo_days = 3        # old files in a cargo target that stays: this far behind its last use (2 or more)

@@ -1,0 +1,1159 @@
+{
+  "source": "Heeler 1d3750a plugin/test-vectors/herdr-core-agent-rule-v1.json, derived",
+  "cases": [
+    {
+      "name": "claude-code maps to claude while it names the foreground",
+      "fg": "claude",
+      "argv": [
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "claude-code with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "codex maps to codex while it names the foreground",
+      "fg": "codex",
+      "argv": [
+        "/opt/bin/codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "codex with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "opencode maps to opencode while it names the foreground",
+      "fg": "opencode",
+      "argv": [
+        "opencode"
+      ],
+      "kind": "opencode"
+    },
+    {
+      "name": "opencode with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "pi maps to pi while it names the foreground",
+      "fg": "pi",
+      "argv": [
+        "pi"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "pi with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "omp maps to omp while it names the foreground",
+      "fg": "omp",
+      "argv": [
+        "omp"
+      ],
+      "kind": "omp"
+    },
+    {
+      "name": "omp with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "grok-build maps to grok while it names the foreground",
+      "fg": "grok",
+      "argv": [
+        "grok"
+      ],
+      "kind": "grok"
+    },
+    {
+      "name": "grok-build's status with a message is grok and its state",
+      "fg": "grok",
+      "argv": [
+        "/data/home/user/bin/grok"
+      ],
+      "kind": "grok"
+    },
+    {
+      "name": "grok-build with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "antigravity maps to agy while it names the foreground",
+      "fg": "agy",
+      "argv": [
+        "agy"
+      ],
+      "kind": "agy"
+    },
+    {
+      "name": "antigravity with an ordinary program in the foreground is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim",
+        "notes.md"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a report from antigravity does not move another known program's status",
+      "fg": "claude",
+      "argv": [
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a report from another known program does not move the Agent's status",
+      "fg": "codex",
+      "argv": [
+        "codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "a known app reads in any letter case",
+      "fg": "claude",
+      "argv": [
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a known program in the foreground is an Agent with no report",
+      "fg": "claude",
+      "argv": [
+        "/opt/bin/claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "OpenCode started through env with no report is an Agent by its foreground",
+      "fg": "opencode",
+      "argv": [
+        "opencode"
+      ],
+      "kind": "opencode"
+    },
+    {
+      "name": "a foreground known only by its OS name is an Agent",
+      "fg": "claude",
+      "argv": [
+        "/home/u/.local/share/claude/versions/2.1.314"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a foreground with no arguments reads by its OS name",
+      "fg": "pi",
+      "argv": [],
+      "kind": "pi"
+    },
+    {
+      "name": "a plain shell /bin/sh -i ends the Agent",
+      "fg": "sh",
+      "argv": [
+        "/bin/sh",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a plain shell -zsh ends the Agent",
+      "fg": "zsh",
+      "argv": [
+        "-zsh"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a plain shell bash --noprofile --norc -il ends the Agent",
+      "fg": "bash",
+      "argv": [
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-il"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a plain shell fish ends the Agent",
+      "fg": "fish",
+      "argv": [
+        "fish"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell fish ends the Agent",
+      "fg": "fish",
+      "argv": [
+        "/usr/bin/fish",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell dash ends the Agent",
+      "fg": "dash",
+      "argv": [
+        "/bin/dash"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell zsh ends the Agent",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "--login"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell pwsh.exe ends the Agent",
+      "fg": "pwsh.exe",
+      "argv": [
+        "pwsh.exe"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell powershell.exe ends the Agent",
+      "fg": "powershell.exe",
+      "argv": [
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-NoLogo"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell with no arguments reads by its OS name and ends the Agent",
+      "fg": "sh",
+      "argv": [],
+      "kind": null
+    },
+    {
+      "name": "a shell ends an Agent whose app Heeler does not know",
+      "fg": "bash",
+      "argv": [
+        "/bin/bash"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a shell ends an Agent that reported no app",
+      "fg": "bash",
+      "argv": [
+        "/bin/bash"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a wrapper that returned to its shell no longer hosts the Agent",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "the desktop POSIX wrapper under zsh names its command",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-ic",
+        "\"$@\"; exec \"$0\" -i",
+        "/bin/zsh",
+        "claude",
+        "--resume"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "the desktop POSIX wrapper under bash names its command",
+      "fg": "bash",
+      "argv": [
+        "/bin/bash",
+        "-ic",
+        "\"$@\"; exec \"$0\" -i",
+        "/bin/bash",
+        "codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "the desktop's remote wrapper names its command",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "\"$@\"; exec \"${SHELL:-sh}\" -i",
+        "sh",
+        "pi",
+        "task"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "the desktop POSIX wrapper names an interpreter's script",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-ic",
+        "\"$@\"; exec \"$0\" -i",
+        "/bin/zsh",
+        "node",
+        "/opt/bin/gemini.js",
+        "task"
+      ],
+      "kind": "gemini"
+    },
+    {
+      "name": "a cleared foreground revives no Agent from the desktop POSIX wrapper's launch",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a cleared foreground revives no Agent from the desktop fish wrapper's launch",
+      "fg": "fish",
+      "argv": [
+        "/usr/bin/fish",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a cleared foreground keeps the Agent it was sampled holding",
+      "fg": "claude",
+      "argv": [
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a cleared foreground keeps a generic Agent and its report",
+      "fg": "mytool",
+      "argv": [
+        "mytool"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a cleared foreground reads a shell it was sampled at as that shell",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "the sample after a cleared foreground decides again",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a sample naming an Agent after a cleared foreground starts it",
+      "fg": "codex",
+      "argv": [
+        "codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "the desktop fish wrapper holds the foreground while its agent runs",
+      "fg": "fish",
+      "argv": [
+        "/usr/bin/fish",
+        "-ic",
+        "command $argv[2..]; exec $argv[1] -i",
+        "/usr/bin/fish",
+        "codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "under the desktop fish wrapper new arguments on the same pid end the Agent",
+      "fg": "fish",
+      "argv": [
+        "/usr/bin/fish",
+        "-i"
+      ],
+      "kind": null
+    },
+    {
+      "name": "the desktop fish wrapper around an unknown program with a report is a generic Agent",
+      "fg": "fish",
+      "argv": [
+        "/usr/bin/fish",
+        "-ic",
+        "command $argv[2..]; exec $argv[1] -i",
+        "/usr/bin/fish",
+        "mytool"
+      ],
+      "kind": null
+    },
+    {
+      "name": "the desktop fish wrapper around an unknown program without a report is no Agent",
+      "fg": "fish",
+      "argv": [
+        "/usr/bin/fish",
+        "-ic",
+        "command $argv[2..]; exec $argv[1] -i",
+        "/usr/bin/fish",
+        "vi",
+        "x"
+      ],
+      "kind": null
+    },
+    {
+      "name": "the desktop PowerShell wrapper names its command",
+      "fg": "pwsh.exe",
+      "argv": [
+        "pwsh.exe",
+        "-NoExit",
+        "-Command",
+        "& 'codex' 'fix it'"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "the desktop PowerShell local wrapper names its command",
+      "fg": "powershell.exe",
+      "argv": [
+        "powershell.exe",
+        "-NoLogo",
+        "-NoExit",
+        "-Command",
+        "& 'claude'"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a PowerShell wrapper unquotes doubled quotes and reads a Windows path",
+      "fg": "pwsh.exe",
+      "argv": [
+        "pwsh.exe",
+        "-NoExit",
+        "-Command",
+        "& 'C:\\tools\\pi.cmd' 'it''s'"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "Heeler's POSIX launch held in the foreground names its agent",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-ic",
+        "exec \"$@\"",
+        "/bin/zsh",
+        "opencode"
+      ],
+      "kind": "opencode"
+    },
+    {
+      "name": "Heeler's PowerShell launch names its agent",
+      "fg": "pwsh.exe",
+      "argv": [
+        "pwsh.exe",
+        "-Command",
+        "& 'opencode' '-s' 'x'; exit $LASTEXITCODE"
+      ],
+      "kind": "opencode"
+    },
+    {
+      "name": "Heeler's PowerShell launch in the foreground form recorded on Windows",
+      "fg": "powershell.exe",
+      "argv": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "& 'claude' '--session-id' 'x' 'it''s 修复'; exit $LASTEXITCODE"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a launch command stands in only until a foreground arrives",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "sh -c runs a Template's line",
+      "fg": "sh",
+      "argv": [
+        "/bin/sh",
+        "-c",
+        "pi --session-id abc"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "sh -c exec",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "exec claude --resume"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "sh -c skips assignments, quoted or not",
+      "fg": "dash",
+      "argv": [
+        "dash",
+        "-c",
+        "FOO=1 BAR='a b' codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "sh -c skips setup before the program",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "cd /work/app && opencode"
+      ],
+      "kind": "opencode"
+    },
+    {
+      "name": "sh -c reads through env",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "env FOO=1 /opt/bin/claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "sh -c stops at a pipe",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "claude | tee log"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "bash -lc reads its line",
+      "fg": "bash",
+      "argv": [
+        "bash",
+        "-lc",
+        "grok"
+      ],
+      "kind": "grok"
+    },
+    {
+      "name": "sh -c reads a quoted program",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "'/opt/my tools/pi' --flag"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "sh -c reads an interpreter's script",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "node /opt/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "a custom script under sh -c with a known app is no Agent",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "custom-agent-wrapper"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a script under sh with a known app is no Agent",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "/opt/agent.sh"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a known wrapper with a known app stays that Agent",
+      "fg": "zsh",
+      "argv": [
+        "/bin/zsh",
+        "-ic",
+        "\"$@\"; exec \"$0\" -i",
+        "/bin/zsh",
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a custom script under sh -c with no app is a generic Agent",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "custom-agent-wrapper"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a program's name as a word in a line is no Agent",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "-c",
+        "echo claude"
+      ],
+      "kind": null
+    },
+    {
+      "name": "node /opt/bin/gemini.js resolves to gemini",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/opt/bin/gemini.js"
+      ],
+      "kind": "gemini"
+    },
+    {
+      "name": "node /opt/lib/node_modules/@anthropic-ai/claude-code/cli.js resolves to claude",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "node /opt/lib/node_modules/@google/gemini-cli/dist/index.js resolves to gemini",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/opt/lib/node_modules/@google/gemini-cli/dist/index.js"
+      ],
+      "kind": "gemini"
+    },
+    {
+      "name": "node /opt/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js resolves to pi",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/opt/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "node /opt/bin/pi-cli.js resolves to pi",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/opt/bin/pi-cli.js"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "/opt/bin/pi-cli resolves to pi",
+      "fg": "pi-cli",
+      "argv": [
+        "/opt/bin/pi-cli"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "node --enable-source-maps /opt/bin/gemini.js resolves to gemini",
+      "fg": "node",
+      "argv": [
+        "node",
+        "--enable-source-maps",
+        "/opt/bin/gemini.js"
+      ],
+      "kind": "gemini"
+    },
+    {
+      "name": "node --require loader.js /opt/bin/gemini.js resolves to gemini",
+      "fg": "node",
+      "argv": [
+        "node",
+        "--require",
+        "loader.js",
+        "/opt/bin/gemini.js"
+      ],
+      "kind": "gemini"
+    },
+    {
+      "name": "bun -- /opt/bin/pi-cli resolves to pi",
+      "fg": "bun",
+      "argv": [
+        "bun",
+        "--",
+        "/opt/bin/pi-cli"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "Pi's current package name resolves to pi",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "Pi's former package name resolves to pi",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/usr/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "Codex's npm launcher resolves to codex",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/usr/lib/node_modules/@openai/codex/bin/codex.js"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "Bun running Oh My Pi's bin resolves to omp",
+      "fg": "bun",
+      "argv": [
+        "bun",
+        "/home/u/.bun/bin/omp"
+      ],
+      "kind": "omp"
+    },
+    {
+      "name": "Codex's npm launcher from a bin link holds the foreground",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/data/home/user/bin/codex",
+        "--no-daemon"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "Pi's npm launcher before Pi retitles itself names pi",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/data/home/user/bin/pi",
+        "--session-id",
+        "00000000-0000-4000-8000-000000000005"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "Oh My Pi retitled under bun keeps bun's argv",
+      "fg": "omp",
+      "argv": [
+        "bun",
+        "/data/home/user/bin/omp"
+      ],
+      "kind": "omp"
+    },
+    {
+      "name": "Oh My Pi with arguments after its script is omp, and its done reads idle",
+      "fg": "omp",
+      "argv": [
+        "bun",
+        "/data/home/user/bin/omp",
+        "--model",
+        "fake/fake-model"
+      ],
+      "kind": "omp"
+    },
+    {
+      "name": "bun run reads the script after run",
+      "fg": "bun",
+      "argv": [
+        "bun",
+        "run",
+        "/home/u/.bun/bin/omp"
+      ],
+      "kind": "omp"
+    },
+    {
+      "name": "python3 runs a script by name",
+      "fg": "python3",
+      "argv": [
+        "python3",
+        "/opt/bin/gemini.py"
+      ],
+      "kind": "gemini"
+    },
+    {
+      "name": "sh runs a script named for a program",
+      "fg": "sh",
+      "argv": [
+        "sh",
+        "/opt/bin/claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a foreground known program outranks a shell launch",
+      "fg": "codex",
+      "argv": [
+        "/opt/bin/codex"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "a non-shell foreground with a report and no app is a generic Agent",
+      "fg": "mytool",
+      "argv": [
+        "/opt/bin/mytool",
+        "--watch"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown app is a generic Agent under its sanitized name",
+      "fg": "mytool",
+      "argv": [
+        "mytool"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an interpreter's script names a program with no app",
+      "fg": "node",
+      "argv": [
+        "node",
+        "/srv/tool.js"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown app spelling a known kind never reads as that kind",
+      "fg": "node",
+      "argv": [
+        "node",
+        "server.js"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown app spelling a known kind in capitals never reads as that kind",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown app spelling an alias never reads as that kind",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown app named unknown stays apart from the unknown kind",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a path in an unknown app loses its separators",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "control characters in an unknown app go",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an app with nothing to keep falls back to the program",
+      "fg": "mytool",
+      "argv": [
+        "mytool"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a long unknown app is cut",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a blank app counts as missing",
+      "fg": "mytool",
+      "argv": [
+        "mytool"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown program with no status is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown program that queried but holds no status is no Agent",
+      "fg": "vim",
+      "argv": [
+        "vim"
+      ],
+      "kind": null
+    },
+    {
+      "name": "an unknown app's Agent keeps its status under the next program",
+      "fg": "htop",
+      "argv": [
+        "htop"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a restarted Terminal is a shell that has reported nothing",
+      "fg": "bash",
+      "argv": [
+        "/bin/bash"
+      ],
+      "kind": null
+    },
+    {
+      "name": "idle shows as idle",
+      "fg": "pi",
+      "argv": [
+        "pi"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "working shows as working",
+      "fg": "pi",
+      "argv": [
+        "pi"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "blocked shows as blocked",
+      "fg": "pi",
+      "argv": [
+        "pi"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "error shows as error",
+      "fg": "pi",
+      "argv": [
+        "pi"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "done shows as idle",
+      "fg": "pi",
+      "argv": [
+        "pi"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "a report with no state stays Unknown",
+      "fg": "claude",
+      "argv": [
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "a program that queried but holds no status stays Unknown",
+      "fg": "claude",
+      "argv": [
+        "claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "npx naming a scoped package with its version in Heeler's PowerShell form is its program",
+      "fg": "powershell.exe",
+      "argv": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "& 'C:\\Users\\user\\tools\\node\\npx.cmd' '--yes' '--prefer-offline' '@anthropic-ai/claude-code@2.1.316' '--session-id' '00000000-0000-4000-8000-00000000000a'; exit $LASTEXITCODE"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "npm's retitled npm exec naming a command is that command",
+      "fg": "npm exec claude",
+      "argv": [
+        "npm exec claude"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "npm's retitled npm exec naming a scoped package with its version is its program",
+      "fg": "npm exec @anthr",
+      "argv": [
+        "npm exec @anthropic-ai/claude-code@2.1.316 --session-id 00000000-0000-4000-8000-00000000000a"
+      ],
+      "kind": "claude"
+    },
+    {
+      "name": "npm's retitled npm exec naming Codex's package with its options is Codex",
+      "fg": "npm exec @opena",
+      "argv": [
+        "npm exec @openai/codex --no-daemon"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "npm exec with its arguments apart names its command",
+      "fg": "node",
+      "argv": [
+        "npm",
+        "exec",
+        "--",
+        "@openai/codex",
+        "--no-daemon"
+      ],
+      "kind": "codex"
+    },
+    {
+      "name": "npx --package names the package's command",
+      "fg": "node",
+      "argv": [
+        "npx",
+        "-y",
+        "--package=opencode-ai",
+        "opencode"
+      ],
+      "kind": "opencode"
+    },
+    {
+      "name": "npx with an option it does not know stays npx",
+      "fg": "node",
+      "argv": [
+        "npx",
+        "--cache",
+        "/tmp/npm",
+        "claude"
+      ],
+      "kind": null
+    },
+    {
+      "name": "npx running a package Heeler does not know is a generic Agent named for its report",
+      "fg": "node",
+      "argv": [
+        "npx",
+        "@acme/helper@1.0.0"
+      ],
+      "kind": null
+    },
+    {
+      "name": "node running Pi's bundled entry resolves to pi",
+      "fg": "node.exe",
+      "argv": [
+        "C:\\Users\\user\\tools\\node\\node.exe",
+        "C:\\Users\\user\\tools\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js",
+        "--session-id",
+        "00000000-0000-4000-8000-00000000000b"
+      ],
+      "kind": "pi"
+    },
+    {
+      "name": "a shell script with a known app is no Agent even with the agent below it",
+      "fg": "run-claude.sh",
+      "argv": [
+        "/bin/sh",
+        "/work/app/run-claude.sh"
+      ],
+      "kind": null
+    },
+    {
+      "name": "a Unix script named for a shell cannot adopt a retained known report",
+      "fg": "bash",
+      "argv": [
+        "/bin/bash",
+        "/work/bash.sh"
+      ],
+      "kind": null
+    }
+  ]
+}

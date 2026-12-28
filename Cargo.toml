@@ -1,0 +1,22 @@
+[package]
+name = "pud"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Place agent sessions on the machine with room, over SSH and tmux"
+license = "MIT AND Apache-2.0"
+repository = "https://github.com/mmmeon/pud"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pud"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

@@ -1,0 +1,17 @@
+# A systemd user unit: see docs/events-record.md. The package installs it in /usr/lib/systemd/user.
+[Unit]
+Description=pud: log what the agent sessions do
+# Give up after five failures in ten minutes, such as a broken config or a second recorder.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/pud events --record --notify
+Restart=on-failure
+RestartSec=30
+# The recorder may be the one that opened the ssh connection all puds share: a stop or restart must leave it
+# running, or it cuts somebody's pud run.
+KillMode=process
+
+[Install]
+WantedBy=default.target
