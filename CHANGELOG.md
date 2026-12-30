@@ -4,6 +4,13 @@ What changes for someone who runs pud.
 
 ## Unreleased
 
+### Security
+
+- `pud start --send` could run a program on the other machine that the git config of the checkout
+  there names (`core.alternateRefsCommand`), outside any sandbox. An agent working in that checkout
+  can write that config. It happens with git 2.56.1 there, and not with 2.98.0; versions between
+  and before were not tried. 0.1.0 has this too.
+
 ### Different from before
 
 - `pud ls` puts the sessions that need you first: waiting, done and not looked at, a card with an
@@ -28,7 +35,7 @@ What changes for someone who runs pud.
 
 - A command over SSH with a lot of input and output no longer hangs.
 - An error instead of a crash when no thread can be started.
-- Two pud commands at once no longer lose each other's seen marks.
+- Pud commands at the same time no longer lose each other's seen marks, on a slow disk either.
 
 ## 0.1.0
 

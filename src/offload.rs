@@ -859,12 +859,15 @@ pub fn push(m: &Machine, path: &str, from: &Path, opts: &[&str], refs: &[String]
         c.arg(path).args(refs);
         return c;
     };
-    // git there may be outside the PATH that ssh gives too.
-    c.arg(format!("--receive-pack={} git -c core.hooksPath=/dev/null receive-pack", ssh::path(m)));
+    // git there may be outside the PATH that ssh gives too. An agent there may have written the config of the checkout, so
+    // what in it names a program is off, as in `carry::GIT`; git 2.56 runs core.alternateRefsCommand on every push.
+    c.arg(format!("--receive-pack={} git {RECEIVE} receive-pack", ssh::path(m)));
     c.arg(format!("{dest}:{path}")).args(refs);
     c.envs(git_ssh(m, dest));
     c
 }
+
+const RECEIVE: &str = "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.alternateRefsCommand=true -c receive.autogc=false";
 
 /// Why a push to `m` failed. For a ref that the other side refused git says where to first, and then which and why.
 pub fn push_error(m: &Machine, stderr: &[u8]) -> String {
@@ -1171,7 +1174,7 @@ mod tests {
         let c = push(&m, "/c/x", Path::new("/c/x.git"), &[], &refspecs(&snap("", None)), Guard::Jail);
         let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.contains(&"me@srv:/c/x".to_string()) && args.contains(&"--no-verify".to_string()), "{args:?}");
-        assert!(args.contains(&"--receive-pack=PATH=\"$HOME\"'/bin':$PATH:/usr/local/bin:/opt/homebrew/bin git -c core.hooksPath=/dev/null receive-pack".to_string()), "{args:?}");
+        assert!(args.contains(&"--receive-pack=PATH=\"$HOME\"'/bin':$PATH:/usr/local/bin:/opt/homebrew/bin git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.alternateRefsCommand=true -c receive.autogc=false receive-pack".to_string()), "{args:?}");
         let ssh = c.get_envs().find(|(k, _)| *k == "GIT_SSH_COMMAND").unwrap().1.unwrap().to_string_lossy().into_owned();
         assert!(ssh.starts_with("ssh '-o' 'BatchMode=yes'") && !ssh.contains("me@srv") && !ssh.contains("'--'"), "{ssh}");
     }

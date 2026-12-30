@@ -93,6 +93,12 @@ fn status_says_what_tmp_holds_when_it_is_much() {
 }
 
 /// pud with `PUD_PS` pointing at a fake `ps -e -o pid=,ppid=,rss=,args=` listing.
+/// A PATH with a claude that does nothing: the machine the tests run on may have none, and then it takes no session.
+fn with_claude(dir: &std::path::Path) -> String {
+    stub(&dir.join("bin"), "claude", "");
+    format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default())
+}
+
 fn pud_ps(dir: &std::path::Path, ps: &str, args: &[&str]) -> Ran {
     let cfg = dir.join("machines.toml");
     std::fs::write(&cfg, "[[machine]]\nname = \"here\"\nbudget = 50\nheavy = 1\nmin_free_gb = 0\n").unwrap();
@@ -101,6 +107,7 @@ fn pud_ps(dir: &std::path::Path, ps: &str, args: &[&str]) -> Ran {
         .arg("--config")
         .arg(&cfg)
         .args(args)
+        .env("PATH", with_claude(dir))
         .env("PUD_PS", dir.join("ps")).env_remove("CARGO_SLOTS_DIR")
         .output()
         .unwrap();
@@ -181,7 +188,7 @@ fn an_open_agent_browser_takes_a_heavy_slot_only_on_a_small_machine() {
         std::fs::write(dir.join("ps"), ps).unwrap();
         let mut pud = built();
         pud.arg("--config").arg(&cfg).args(args).env("PUD_PS", dir.join("ps")).env_remove("CARGO_SLOTS_DIR");
-        let out = pud.env("PUD_LOAD", "0.1").env("PUD_MEM_KB", kb).output().unwrap();
+        let out = pud.env("PATH", with_claude(&dir)).env("PUD_LOAD", "0.1").env("PUD_MEM_KB", kb).output().unwrap();
         (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     };
     let (open, other) = (ps("/usr/lib/agent-browser/bin/agent-browser"), ps("node shots.mjs"));
@@ -1639,6 +1646,7 @@ const RECORD: &str = "{ pwd; for a; do echo \"arg=$a\"; done; env | grep -E '^CL
 fn start_refuses_bad_arguments_with_the_fix() {
     let dir = Scratch::new("start-refuse");
     let repo = start_scene(&dir);
+    with_claude(&dir);
     let repo = repo.to_str().unwrap();
     let nope = dir.join("nope");
     let plain = dir.join("claude");
@@ -1981,9 +1989,12 @@ fn a_report_shows_in_ls_and_once_in_the_watch() {
 fn pud_card(dir: &std::path::Path, id: Option<&str>, args: &[&str]) -> Command {
     let tmp = dir.join("tmp dir");
     std::fs::create_dir_all(&tmp).unwrap();
-    std::fs::write(dir.join("claude/settings.json"), format!("{{\"env\": {{\"CLAUDE_CODE_TMPDIR\": \"{}\"}}}}\n", tmp.display())).unwrap();
-    std::fs::write(dir.join("machines.toml"), "[[machine]]\nname = \"here\"\n").unwrap();
-    std::fs::write(dir.join("ps"), "").unwrap();
+    // Once: another pud of the same test may be reading it.
+    if !dir.join("ps").exists() {
+        std::fs::write(dir.join("claude/settings.json"), format!("{{\"env\": {{\"CLAUDE_CODE_TMPDIR\": \"{}\"}}}}\n", tmp.display())).unwrap();
+        std::fs::write(dir.join("machines.toml"), "[[machine]]\nname = \"here\"\n").unwrap();
+        std::fs::write(dir.join("ps"), "").unwrap();
+    }
     let mut c = built();
     c.arg("--config").arg(dir.join("machines.toml")).args(args);
     c.env("CLAUDE_CODE_TMPDIR", &tmp).env("HOME", dir).env("CLAUDE_CONFIG_DIR", dir.join("claude")).env("XDG_STATE_HOME", dir.join("state"));
@@ -3373,7 +3384,8 @@ fn a_repos_get_leaves_the_users_files_alone() {
     std::fs::write(&out, "mine").unwrap();
     let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
     let go = |args: &[&str], text: &str| {
-        let line = format!("mkdir -p vendor/lib; for f in vendor/lib/f vendor/new out; do printf {text} > $f; done; exit 0");
+        // Not in the clock tick in which the run starts, or a file was last placed: that is no change that pud can see.
+        let line = format!("sleep 0.05; mkdir -p vendor/lib; for f in vendor/lib/f vendor/new out; do printf {text} > $f; done; exit 0");
         let (code, _, err) = pud_run(&dir, &repo, &[&["run", "--on", "far"], args, &["--", &line]].concat());
         assert_eq!(code, 0, "{err}");
         err
@@ -3384,8 +3396,10 @@ fn a_repos_get_leaves_the_users_files_alone() {
     // Its own file it replaces, until somebody else writes it.
     go(&[], "two");
     assert_eq!(read(&new), "two");
+    std::thread::sleep(std::time::Duration::from_millis(50));
     std::fs::write(&new, "own").unwrap();
-    assert!(go(&[], "six").contains(": vendor/lib, vendor/new, out; "));
+    let err = go(&[], "six");
+    assert!(err.contains(": vendor/lib, vendor/new, out; "), "{err}");
     assert_eq!(read(&new), "own");
     // No record that can be read: not its own.
     std::fs::remove_file(&new).unwrap();
@@ -4825,6 +4839,8 @@ fn start_and_fetch_run_nothing_that_the_checkout_there_names() {
     assert!(!hooked.exists(), "turned off");
     assert_eq!(pud(&["fetch", "~/proj", "--on", "far"]).0, 0);
     assert!(!hooked.exists(), "fetch");
+    assert_eq!(start(&["--send"]).0, 0);
+    assert!(!hooked.exists(), "send");
 
     // With one of these git is not run on the files there, and pud says so.
     std::fs::write(far.join(".gitattributes"), "* filter=x\n").unwrap();
