@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -266,13 +266,34 @@ pub fn tries(m: &Machine, mut go: impl FnMut() -> io::Result<Output>) -> io::Res
     }
 }
 
+/// Writes `text` to `child` while its output is read: a shell runs a script as it reads it, and once its output fills a pipe
+/// that nobody reads, it reads no more, so both would wait for ever (#122). Pipes are small when this user has many. Gives
+/// how the writing went, and the output; an error when there can be no thread for it, and then `child` is gone.
+fn feed(mut child: Child, pipe: ChildStdin, text: &[u8], thread: std::thread::Builder) -> io::Result<(io::Result<()>, Output)> {
+    // Out here, so that it is still open when there is no thread: the child must not take the end of it for the whole input.
+    let mut pipe = Some(pipe);
+    std::thread::scope(|t| {
+        // Dropped after writing, so the command sees the end of it.
+        match thread.spawn_scoped(t, || pipe.take().map_or(Ok(()), |mut pipe| pipe.write_all(text))) {
+            Ok(sent) => {
+                let out = child.wait_with_output();
+                Ok((sent.join().expect("writing does not panic"), out?))
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(e)
+            }
+        }
+    })
+}
+
 /// `tries` with the command that `make` builds, and `input` on its stdin.
 pub fn output(m: &Machine, input: Option<&[u8]>, make: impl Fn() -> Command) -> io::Result<Output> {
     tries(m, || {
         let mut child = make().stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        // Dropped after writing, so the command sees the end of it.
-        let sent = child.stdin.take().zip(input).map_or(Ok(()), |(mut pipe, text)| pipe.write_all(text));
-        let out = child.wait_with_output()?;
+        let Some((pipe, text)) = child.stdin.take().zip(input) else { return child.wait_with_output() };
+        let (sent, out) = feed(child, pipe, text, std::thread::Builder::new())?;
         // An ssh that cannot connect may end before it reads this; its own error says why.
         if out.status.success() { sent.map(|()| out) } else { Ok(out) }
     })
@@ -544,6 +565,33 @@ mod tests {
     }
 
     const FULL_SAID: &str = "mux_client_request_session: session request failed: Session open refused by peer\nConnection closed by UNKNOWN port 65535\n";
+
+    #[test]
+    fn without_a_thread_the_command_is_ended_and_not_given_an_empty_input() {
+        let dir = Scratch::new("no-thread");
+        let mut child = Command::new("sh").args(["-c", "cat; : > saw-the-end"]).current_dir(&*dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (pid, pipe) = (child.id(), child.stdin.take().unwrap());
+        // No system has room for such a stack.
+        assert!(feed(child, pipe, b"text", std::thread::Builder::new().stack_size(1 << 60)).is_err());
+        assert!(!dir.join("saw-the-end").exists());
+        assert!(!Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success(), "it still runs");
+    }
+
+    #[test]
+    fn a_command_that_answers_before_it_has_read_all_does_not_hang() {
+        // More than a pipe holds, both ways. A probe is far less, but a pipe can be as small as 4 KB.
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let make = || {
+                let mut c = Command::new("sh");
+                c.args(["-c", "head -c 300000 /dev/zero; wc -c"]);
+                c
+            };
+            let _ = tell.send(output(&m(None), Some(&[b'x'; 300_000]), make).map(|o| (o.status.success(), o.stdout.len(), o.stdout.ends_with(b"300000\n"))));
+        });
+        let got = told.recv_timeout(std::time::Duration::from_secs(20)).expect("it hangs").unwrap();
+        assert!(got.0 && got.1 > 300_000 && got.2, "{got:?}");
+    }
 
     #[test]
     fn a_full_or_lost_connection_is_not_an_unreachable_machine() {

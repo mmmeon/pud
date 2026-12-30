@@ -741,6 +741,7 @@ mod tests {
             built: vec![],
             kids: vec![],
             subs: vec![],
+            subs_running: vec![],
         })
     }
 

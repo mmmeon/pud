@@ -115,9 +115,10 @@ pub fn agents(m: &Machine, id: &str, sets: &[Set]) -> Option<u32> {
     of(id).or_else(|| of("")).map_or(m.agents, |s| s.n)
 }
 
-/// How many subagents session `id` runs, with probe `p` from `run_tree`.
+/// How many subagents session `id` runs: `p` has either all of them, from `run_tree`, or those that run.
 pub fn running(p: &Probe, id: &str) -> u32 {
-    p.subs.iter().filter(|(sid, a)| sid == id && !a.finished).count() as u32
+    let listed = p.subs.iter().filter(|(sid, a)| sid == id && !a.finished).count() as u32;
+    listed + p.subs_running.iter().filter(|(sid, _)| sid == id).count() as u32
 }
 
 /// What goes now under the ceiling `most`, and why it is less: one when the machine is busy, one more would not fit in its

@@ -3,7 +3,8 @@
 //!
 //! Claude Code: `<config dir>/projects/<some directory>/<session id>.jsonl`, a record a line, in a format of its own that
 //! an update can change. So a record this does not know is left out, never an error, and nothing is taken for the
-//! owner's words unless the record says so. Left out on purpose: thinking, tool output, subagents, hidden prompts.
+//! owner's words unless the record says so. Left out on purpose: thinking, tool output, hidden prompts, and subagents
+//! unless one is asked for: each has a file of its own, `<session id>/subagents/<id>.jsonl`, with the same records.
 //! agentsview (MIT, github.com/kenn-io/agentsview, internal/parser/claude*.go, read at 6ae4fb9) showed which cases there are:
 //! rewinds, replies written twice, prompts behind a reminder.
 
@@ -62,6 +63,15 @@ pub struct Message {
 }
 
 impl Message {
+    /// For a terminal: who, and the text, whose further lines are indented.
+    pub fn plain(&self) -> String {
+        // What agents wrote never steers the terminal, nor starts a line, where it could pass for another message.
+        let clean = crate::cli::plain;
+        let who = if self.from.is_empty() { self.role.word().to_string() } else { format!("{} {}", self.role.word(), clean(&self.from)) };
+        let text: Vec<String> = self.text.lines().map(clean).collect();
+        format!("{who}: {}{}", text.join("\n  "), if self.cut { " …" } else { "" })
+    }
+
     pub fn json(&self) -> String {
         let from = if self.from.is_empty() { "null".into() } else { json_str(&self.from) };
         format!(
@@ -85,15 +95,23 @@ pub struct Chat {
     pub reset: bool,
 }
 
-/// Reads until there are `limit` messages, or `after` is found, or the transcript has no more.
-pub fn read(m: &Machine, session_id: &str, after: Option<&str>, limit: usize) -> Result<Chat, String> {
-    if session_id.is_empty() || !session_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+/// Reads until there are `limit` messages, or `after` is found, or the transcript has no more. With `sub`, the
+/// conversation of that subagent of the session.
+pub fn read(m: &Machine, session_id: &str, sub: Option<&str>, after: Option<&str>, limit: usize) -> Result<Chat, String> {
+    let id = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !id(session_id) {
         return Err(format!("{session_id:?} is no session id"));
+    }
+    if let Some(s) = sub.filter(|s| !id(s)) {
+        return Err(format!("{s:?} is no subagent's id; ids are in pud ls --tree --all --json"));
     }
     let mut bytes = FIRST;
     loop {
-        let script = script(m, session_id, bytes);
+        let script = script(m, session_id, sub, bytes);
         let out = ssh::output(m, None, || send::command(m, &script)).map_err(|e| format!("cannot read the transcript: {e}"))?;
+        if let (Some(NONE), Some(sub)) = (out.status.code(), sub) {
+            return Err(format!("no subagent {sub} of that session has a transcript; ids are in pud ls --tree --all --json"));
+        }
         if out.status.code() == Some(NONE) {
             return Err("no transcript yet: it starts with the first message; pud read shows the pane".into());
         }
@@ -105,7 +123,7 @@ pub fn read(m: &Machine, session_id: &str, after: Option<&str>, limit: usize) ->
         let body = &out.stdout[cut + 1..];
         // It may have grown past `bytes` since its size was taken.
         let torn = size > bytes || size < bytes && body.len() as u64 == bytes;
-        if let Some(mut chat) = pick(messages(body, torn), after, limit, !torn || bytes >= MOST) {
+        if let Some(mut chat) = pick(messages(body, torn, sub.is_some()), after, limit, !torn || bytes >= MOST) {
             // Past the most that is read, what is older cannot be had; it is still there.
             chat.more |= torn && (after.is_none() || chat.reset);
             return Ok(chat);
@@ -119,14 +137,19 @@ const NONE: i32 = 3;
 
 /// Prints the transcript's size, then its last `bytes`. Looked for by the session's id, as the directory's name comes from
 /// where the session was started and it can move. The newest, when two config dirs have one. Neither a link nor a pipe.
-fn script(m: &Machine, session_id: &str, bytes: u64) -> String {
+fn script(m: &Machine, session_id: &str, sub: Option<&str>, bytes: u64) -> String {
+    // For a subagent the directories up to the session's own are no links either.
+    let (file, dirs) = match sub {
+        None => (format!("{session_id}.jsonl"), ""),
+        Some(sub) => (format!("{session_id}/subagents/{sub}.jsonl"), " && [ ! -L \"${f%/*/*}\" ] && [ ! -L \"${f%/*/*/*}\" ]"),
+    };
     format!(
         "{}printf '%s\\n' \"$PUD_CLAUDE_DIRS\" | {{ b=; while IFS= read -r d; do [ -n \"$d\" ] || continue; \
-         for f in \"$d\"/projects/*/{}; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && [ ! -L \"${{f%/*}}\" ] || continue; \
+         for f in \"$d\"/projects/*/{}; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && [ ! -L \"${{f%/*}}\" ]{dirs} || continue; \
          if [ -z \"$b\" ] || [ \"$f\" -nt \"$b\" ]; then b=$f; fi; done; done; \
          [ -n \"$b\" ] || exit {NONE}; wc -c < \"$b\" && tail -c {bytes} \"$b\"; }}",
         m.dirs_sh(),
-        quote(&format!("{session_id}.jsonl"))
+        quote(&file)
     )
 }
 
@@ -146,8 +169,8 @@ fn pick(mut all: Vec<Message>, after: Option<&str>, limit: usize, whole: bool) -
 }
 
 /// The messages in the lines of a transcript. `torn`: the first line is only the end of one. A last line that is still
-/// being written does not parse, and comes with the next read.
-fn messages(bytes: &[u8], torn: bool) -> Vec<Message> {
+/// being written does not parse, and comes with the next read. `sub`: it is a subagent's.
+fn messages(bytes: &[u8], torn: bool, sub: bool) -> Vec<Message> {
     let mut out: Vec<Message> = vec![];
     // Where each prompt of the owner's started, with the record it follows.
     let mut prompts: Vec<(String, usize)> = vec![];
@@ -155,6 +178,8 @@ fn messages(bytes: &[u8], torn: bool) -> Vec<Message> {
     let mut silent: HashMap<String, String> = HashMap::new();
     // A rewind was written, so a prompt that follows nothing replaces the first one.
     let mut rewound = false;
+    // The first prompt of a subagent is its task. Not known where only the end was read.
+    let mut opened = !sub || torn;
     // Every record so far, and where in `out` each reply is.
     let mut seen: HashSet<String> = HashSet::new();
     let mut said: HashMap<(String, String), usize> = HashMap::new();
@@ -165,12 +190,19 @@ fn messages(bytes: &[u8], torn: bool) -> Vec<Message> {
             continue;
         }
         let Ok(text) = std::str::from_utf8(line) else { continue };
-        let Ok(record) = Json::parse(text) else { continue };
+        let Ok(mut record) = Json::parse(text) else { continue };
+        if !opened && str_of(&record, "type") == "user" {
+            opened = true;
+            // For a skill that runs in a subagent the task is marked as hidden, like a reminder.
+            if get(&record, "origin").is_none() && let Json::Obj(fields) = &mut record {
+                fields.retain(|(k, _)| k != "isMeta");
+            }
+        }
         if str_of(&record, "type") == "last-prompt" {
             rewound |= is(&record, "explicit") && str_of(&record, "leafUuid") == "00000000-0000-0000-0000-000000000000";
             continue;
         }
-        let mut new = record_messages(&record);
+        let mut new = record_messages(&record, sub);
         let mut parent = str_of(&record, "parentUuid");
         if parent.is_empty() {
             parent = str_of(&record, "logicalParentUuid");
@@ -232,11 +264,16 @@ fn is(j: &Json, key: &str) -> bool {
     get(j, key) == Some(&Json::Bool(true))
 }
 
-fn record_messages(r: &Json) -> Vec<Message> {
-    if is(r, "isSidechain") || is(r, "isCompactSummary") {
+fn record_messages(r: &Json, sub: bool) -> Vec<Message> {
+    if is(r, "isSidechain") != sub || is(r, "isCompactSummary") {
         return vec![];
     }
     let said: Vec<Said> = match str_of(r, "type") {
+        "user" if sub => get(r, "message").and_then(|m| get(m, "content")).map_or(vec![], |c| task(r, c)),
+        "attachment" if sub => match get(r, "attachment") {
+            Some(a) if str_of(a, "type") == "queued_command" => get(a, "prompt").map_or(vec![], |c| if ["coordinator", "human", "peer"].contains(&kind(a)) { task(a, c) } else { vec![] }),
+            _ => vec![],
+        },
         "user" => get(r, "message").and_then(|m| get(m, "content")).map_or(vec![], |c| prompt(r, c)),
         // Not from the model, and no error: such as "No response requested."
         "assistant" if !is(r, "isApiErrorMessage") && get(r, "message").is_some_and(|m| str_of(m, "model") == "<synthetic>") => vec![],
@@ -283,13 +320,15 @@ fn command(text: &str) -> Option<Said> {
     Some((Role::User, String::new(), said.trim().to_string()))
 }
 
-/// What came in at the prompt. `r` says who sent it, where Claude Code knows (`origin`).
-fn prompt(r: &Json, content: &Json) -> Vec<Said> {
-    let one = |role, from: &str, text: &str| vec![(role, from.to_string(), text.trim().to_string())];
-    let origin = get(r, "origin");
-    let kind = origin.map_or("", |o| str_of(o, "kind"));
-    let text = match content {
-        Json::Str(s) => s.clone(),
+/// What sent it, where Claude Code knows.
+fn kind(r: &Json) -> &str {
+    get(r, "origin").map_or("", |o| str_of(o, "kind"))
+}
+
+/// The text of a prompt, with a word for what is not text; `None` for a shape not known.
+fn plain(content: &Json) -> Option<String> {
+    match content {
+        Json::Str(s) => Some(s.clone()),
         Json::Arr(blocks) => {
             let parts: Vec<&str> = blocks
                 .iter()
@@ -300,10 +339,39 @@ fn prompt(r: &Json, content: &Json) -> Vec<Said> {
                     _ => None,
                 })
                 .collect();
-            parts.join("\n")
+            Some(parts.join("\n"))
         }
-        _ => return vec![],
+        _ => None,
+    }
+}
+
+/// What a subagent was told: its task, and what came after, from the session or subagent that started it (`parent`).
+/// Nobody typed it, though the record of the task looks like that.
+fn task(r: &Json, content: &Json) -> Vec<Said> {
+    // These two are marked as hidden, and can have what Claude Code says to the subagent about them around them.
+    let (role, from, before, after) = match kind(r) {
+        "coordinator" => (Role::Peer, "parent", "The coordinator sent a message while you were working:", "Address this before completing your current task."),
+        "human" => (Role::User, "", "The user sent a new message while you were working:", "This is how Claude Code surfaces messages the user sends mid-turn"),
+        _ => {
+            let said = prompt(r, content).into_iter();
+            return said.map(|(role, from, text)| if role == Role::User { (Role::Peer, "parent".into(), text) } else { (role, from, text) }).collect();
+        }
     };
+    let text = plain(content).unwrap_or_default();
+    let text = match text.trim().strip_prefix(before) {
+        Some(t) => t.rfind(after).map_or(t, |i| &t[..i]),
+        None => &text,
+    };
+    let text = unwrapped(text).trim().to_string();
+    if text.is_empty() { vec![] } else { vec![(role, from.into(), text)] }
+}
+
+/// What came in at the prompt. `r` says who sent it, where Claude Code knows (`origin`).
+fn prompt(r: &Json, content: &Json) -> Vec<Said> {
+    let one = |role, from: &str, text: &str| vec![(role, from.to_string(), text.trim().to_string())];
+    let origin = get(r, "origin");
+    let kind = kind(r);
+    let Some(text) = plain(content) else { return vec![] };
     if let (Some(o), "peer") = (origin, kind) {
         // `body` is the message without what is told to the agent about it.
         let (name, body) = (str_of(o, "name"), str_of(o, "body"));
@@ -415,7 +483,7 @@ mod tests {
 
     /// `role from: text` of each.
     fn lines(s: &str) -> Vec<String> {
-        messages(s.as_bytes(), false).iter().map(|m| format!("{} {}: {}", m.role.word(), m.from, m.text)).collect()
+        messages(s.as_bytes(), false, false).iter().map(|m| format!("{} {}: {}", m.role.word(), m.from, m.text)).collect()
     }
 
     #[test]
@@ -431,7 +499,7 @@ mod tests {
         ]
         .concat();
         assert_eq!(lines(&s), ["user : fix it\nplease", "assistant : Looking.", "tool Bash: List files", "tool AskUserQuestion: Which one?", "tool ListAgents: "]);
-        let m = messages(s.as_bytes(), false);
+        let m = messages(s.as_bytes(), false, false);
         assert_eq!([&m[1].id, &m[2].id], ["a2", "a2.1"]);
         assert_eq!(m[0].json(), "{\"id\":\"u1\",\"at\":\"2026-12-27T10:00:00.000Z\",\"role\":\"user\",\"from\":null,\"text\":\"fix it\\nplease\",\"cut\":false}");
     }
@@ -482,6 +550,43 @@ mod tests {
     }
 
     #[test]
+    fn a_subagents_conversation_has_the_task_from_its_parent() {
+        let side = |kind: &str, id: &str, rest: &str| rec(kind, id, "p", &format!("\"isSidechain\":true,\"agentId\":\"a1\",{rest}"));
+        let queued = |origin: &str, text: &str| side("attachment", "q", &format!("\"attachment\":{{\"type\":\"queued_command\",\"isMeta\":true,\"origin\":{{\"kind\":\"{origin}\"}},\"prompt\":\"{text}\"}}"));
+        let s = [
+            // Copied in from the session, as background.
+            queued("unclassified", "what the owner said"),
+            side("user", "u1", "\"message\":{\"content\":\"count the files\"}"),
+            side("assistant", "a1", "\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"x\"},{\"type\":\"text\",\"text\":\"Counting.\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}"),
+            side("user", "r1", "\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"output\"}]}"),
+            side("user", "c1", "\"isMeta\":true,\"origin\":{\"kind\":\"coordinator\"},\"message\":{\"content\":\"The coordinator sent a message while you were working:\\nalso the hidden ones\\n\\nAddress this before completing your current task.\"}"),
+            queued("coordinator", "and the links"),
+            side("user", "m1", "\"isMeta\":true,\"message\":{\"content\":\"a reminder\"}"),
+            side("user", "h1", "\"isMeta\":true,\"origin\":{\"kind\":\"human\"},\"message\":{\"content\":\"The user sent a new message while you were working:\\nstop there\\n\\nThis is how Claude Code surfaces messages the user sends mid-turn, and so on.\"}"),
+            queued("human", "how is it going"),
+            side("attachment", "p1", "\"attachment\":{\"type\":\"queued_command\",\"isMeta\":true,\"origin\":{\"kind\":\"peer\",\"name\":\"helper\",\"body\":\"found two\"},\"prompt\":\"<agent-message>found two\"}"),
+            // Not of a subagent.
+            typed("u9", "p", "to the session"),
+        ]
+        .concat();
+        let said: Vec<String> = messages(s.as_bytes(), false, true).iter().map(|m| format!("{} {}: {}", m.role.word(), m.from, m.text)).collect();
+        assert_eq!(said, ["peer parent: count the files", "assistant : Counting.", "tool Bash: ls", "peer parent: also the hidden ones", "peer parent: and the links", "user : stop there", "user : how is it going", "peer helper: found two"]);
+        // The session's own reading has none of it.
+        assert_eq!(lines(&s), ["user : to the session"]);
+    }
+
+    #[test]
+    fn a_skills_task_is_shown_though_it_is_marked_as_hidden() {
+        let meta = |id: &str, text: &str| rec("user", id, "p", &format!("\"isSidechain\":true,\"isMeta\":true,\"message\":{{\"content\":\"{text}\"}}"));
+        let s = [meta("u1", "review the page"), meta("m1", "a reminder")].concat();
+        let said = |torn| messages(s.as_bytes(), torn, true).iter().map(|m| format!("{} {}: {}", m.role.word(), m.from, m.text)).collect::<Vec<_>>();
+        assert_eq!(said(false), ["peer parent: review the page"]);
+        // Where the start was not read, the first one there is only a reminder.
+        assert!(said(true).is_empty());
+        assert!(lines(&s.replace("\"isSidechain\":true,", "")).is_empty(), "a session's own");
+    }
+
+    #[test]
     fn going_back_drops_what_was_said_after() {
         let one = "{\"type\":\"text\",\"text\":\"one\"}";
         let s = [typed("u1", "", "first"), says("a1", "u1", one), typed("u2", "a1", "second"), says("a2", "u2", one), typed("u3", "a2", "third"), typed("u4", "a1", "instead")].concat();
@@ -500,7 +605,7 @@ mod tests {
         assert_eq!(lines(&(s + &typed("u2", "a1", "instead"))), ["user : first", "assistant : one", "user : instead"]);
         // To a point before what was read: nothing read before it still holds. Not when the file is whole.
         let far = ["torn\n".to_string(), says("a5", "a4", one), typed("u6", "a5", "old"), typed("u7", "a0", "instead"), says("a7", "u7", one)].concat();
-        let ids = |torn| messages(far.as_bytes(), torn).into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let ids = |torn| messages(far.as_bytes(), torn, false).into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!((ids(true), ids(false).len()), (vec!["u7".to_string(), "a7".to_string()], 4));
         // To the start: only when the file says that it was a rewind.
         let mark = "{\"type\":\"last-prompt\",\"explicit\":true,\"leafUuid\":\"00000000-0000-0000-0000-000000000000\"}\n";
@@ -515,7 +620,7 @@ mod tests {
     #[test]
     fn a_reply_that_is_written_twice_is_said_once() {
         let reply = |id: &str| rec("assistant", id, "p", "\"message\":{\"id\":\"msg_1\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}");
-        assert_eq!(messages([reply("a"), reply("b")].concat().as_bytes(), false).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(messages([reply("a"), reply("b")].concat().as_bytes(), false, false).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a"]);
         // Taken back and then said again.
         let s = [typed("u1", "r", "x"), reply("a"), typed("u2", "r", "y"), reply("b")].concat();
         assert_eq!(lines(&s), ["user : y", "assistant : done"]);
@@ -524,7 +629,7 @@ mod tests {
     #[test]
     fn a_torn_line_at_either_end_is_left_out() {
         let s = [typed("u1", "", "one"), typed("u2", "u1", "two")].concat();
-        let m = |s: &[u8], torn| messages(s, torn).into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let m = |s: &[u8], torn| messages(s, torn, false).into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(m(&s.as_bytes()[5..], true), ["u2"]);
         assert_eq!(m(&s.as_bytes()[..s.len() - 9], false), ["u1"]);
     }
@@ -547,7 +652,7 @@ mod tests {
 
     #[test]
     fn long_text_is_cut_and_says_so() {
-        let m = messages(typed("u1", "", &"é".repeat(TEXT_MAX + 1)).as_bytes(), false);
+        let m = messages(typed("u1", "", &"é".repeat(TEXT_MAX + 1)).as_bytes(), false, false);
         assert!(m[0].cut && m[0].text.chars().count() == TEXT_MAX);
     }
 }

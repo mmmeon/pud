@@ -231,6 +231,7 @@ pub fn assemble(list: &mut Vec<Session>, facts: &Facts) -> Vec<Session> {
             name: run.first_line.chars().take(80).collect(),
             status: "busy".into(),
             status_updated_at: run.started * 1000,
+            started_at: run.started * 1000,
             harness: "pi-run".into(),
             agent: name.to_string(),
             ..Default::default()

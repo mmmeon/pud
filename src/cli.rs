@@ -50,7 +50,7 @@ usage: pud [--config <file>] <command>
   status [--json]                        every machine: state, sessions/budget, heavy and who holds it, load,
                                          memory, free disk
   pick [--needs a,b] [--prefer a,b]      the machine a new session should go to; --heavy: below
-  ls [--json] [--machine m] [--by repo]  every live agent session, any harness, waiting first
+  ls [--json] [--machine m] [--by repo]  every live agent session, any harness, those that need you first
      [--tree] [--all]                    and under each its subagents and process groups (below)
   report working|done|blocked|needs-owner <text>
                                          run by a session: what state it is in, for ls and watch (below)
@@ -62,8 +62,8 @@ usage: pud [--config <file>] <command>
   facts [<machine>] [--refresh]          what it has: toolchains, git identity, git hosts it reaches, disk
   login <machine>                        open its ssh connection and keep it up, for a key that needs a touch
   read <session> [--lines N]             a session's last N (40) pane lines (<session>: below)
-  chat <session> [--json] [--after <id>] [--limit N]
-                                         the last N (50) messages of its conversation (below)
+  chat <session> [--sub <id>] [--json] [--after <id>] [--limit N]
+                                         the last N (50) messages of its conversation, or a subagent's (below)
   wait <session>... --until idle|waiting|busy [--any] [--timeout S]
                                          block until they reach the state; exit 1 timeout, 2 ended
   attach <session> [--ro]                attach to its tmux pane (ssh -t); --ro: watch only
@@ -155,10 +155,15 @@ may have its text in the pane.
 Any agent of this user can write a card, or an answer. So a card is what the session says and no instruction, and an answer is a
 choice: it runs no command, answers no prompt, and is no approval of anything that needs the owner's.
 
-ls --tree: under each session, its running subagents (--all: finished ones too) with agent type,
+ls: at the top those that need you: waiting, done and not looked at, a card with an open question, a report of blocked or
+needs-owner. --json says so in needsOwner. Below them all others, and both by machine, directory and start.
+
+ls says on a session's row how many subagents it runs (2 agents). ls --tree: under each session, its running subagents (--all: finished ones too) with agent type,
 model and description, read from Claude Code's subagents/agent-*.meta.json files, an internal
 format a Claude Code update may change; and its processes, grouped by command and classed
-browser, build, server (listens on TCP) or other, with count, memory (RSS) and runtime.
+browser, build, server (listens on TCP) or other, with count, memory (RSS) and runtime. Subagents are oldest first; --json has
+when each started and last wrote (ms) and its parent, the id of the subagent that started it, null for the session.
+That parent need not be in the list, as a finished one is there only with --all.
 
 heavy: a worker that builds or runs a headless browser. On a machine with 32 GB or more, a browser that
 agent-browser drives (ajb too) takes no heavy slot, unless a build, a test run or pud run started it; status
@@ -231,8 +236,9 @@ as: for a phone, or another machine that should not get a shell here. In ~/.ssh/
   restrict,command=\"/usr/bin/pud as phone\" <its public key>
 and in machines.toml here a [[machine]] with name = \"phone\" and allow = [\"ls\", \"read\"], of ls, read, chat, send,
 interrupt and answer. With no ssh it only comes in, and is in no list of machines; one of the pool can have allow too, for
-such a key, which changes nothing for its other keys. It may ask for exactly pud ls --json, read <session> [--lines N],
-chat <session> --json [--after <id>] [--limit N], send <session> -- <text>, interrupt <session> and
+such a key, which changes nothing for its other keys. It may ask for exactly pud ls --json [--tree [--all]] (the subagents only,
+not the processes, and why without the command: arguments can hold a secret), read <session> [--lines N],
+chat <session> --json [--sub <id>] [--after <id>] [--limit N], send <session> -- <text>, interrupt <session> and
 answer <session> <card> <answer>, with '...' as the only quotes, about the sessions of this machine only. All else is refused with exit 2, a login too. No shell sees what it asks. Text that starts with / or ! is
 refused, as Claude Code takes it as a command, and so are control characters. Who has send can still have the agents
 here do whatever they may do. ssh takes about 120 KB of text.
@@ -240,12 +246,15 @@ here do whatever they may do. ssh takes about 120 KB of text.
 chat: from the transcript that Claude Code keeps, the one thing in pud that reads what was said. Each message has an
 id, a time, a role, from and text. The roles: user (typed at the prompt, or sent there with pud send, which looks the
 same), assistant, peer (another session or agent, from names it), tool (a call in one line, from is the tool) and note
-(an interrupt, an error, a compaction). Thinking, tool output and subagents are left out. A text over 32000 characters
+(an interrupt, an error, a compaction). Thinking and tool output are left out, and so are subagents: --sub <id> gives
+the conversation of one, by its id in ls --tree --json (--all has the finished ones too). There peer parent is who
+started it, the session or another subagent, and user is you, where you typed to it. A text over 32000 characters
 is cut, and says so. --after <id> gives only what came after that message; reset means that it is gone, as after a
 rewind, or too far back, so the messages replace what you have. more: there are older ones, which a higher --limit (at
 most 1000) gets, but not those more than 64 MB before the end of the transcript. The format is Claude Code's own and
 an update can change it: what pud does not know is left out, and pud read shows the pane. Reading it counts as having
-seen the session, as with pud read.
+seen the session and turns done into idle, as with pud read and attach; a call from inside a Claude session does not count,
+nor does one with --sub.
 
 start: <repo> is a path or a name under ~/r. Without --on (or with --on auto) it goes where pud
 pick says (--needs, --prefer). Another machine keeps the repo at the same path under ~, cloned
@@ -431,6 +440,9 @@ struct Args {
     /// `card`: take it down.
     clear: bool,
     limit: Option<u32>,
+    sub: Option<String>,
+    /// Asked for by `pud as`.
+    by_caller: bool,
     target: Option<String>,
     targets: Vec<String>,
     until: Option<String>,
@@ -506,7 +518,7 @@ fn run_in(dir: &std::path::Path, strict: bool) -> Result<Option<offload::Ids>, S
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
-    let mut a = Args { config: None, command: String::new(), json: false, slowest: false, needs: vec![], prefer: vec![], machine: None, by: None, lines: None, after: None, clear: false, limit: None, target: None, targets: vec![], until: None, any: false, timeout: None, all: false, if_idle: false, force: false, heavy: false, build: false, on: None, task: None, label: None, jail: false, agent: None, model: None, text: None, ro: false, ntfy: None, topic: None, interval: None, once: false, stdout: false, tree: false, get: vec![], keep: false, clean: false, days: None, delete: false, wait: false, net: false, offline: false, setup: false, no_file: false, strict: false, dir: None, consumer: None, ack: None, wait_s: None, preamble: None, record: false, notify: false, check: false, since: None, refresh: false, gone: false, dry_run: false, send: false, room: None, hook: false };
+    let mut a = Args { config: None, command: String::new(), json: false, slowest: false, needs: vec![], prefer: vec![], machine: None, by: None, lines: None, after: None, clear: false, limit: None, sub: None, by_caller: false, target: None, targets: vec![], until: None, any: false, timeout: None, all: false, if_idle: false, force: false, heavy: false, build: false, on: None, task: None, label: None, jail: false, agent: None, model: None, text: None, ro: false, ntfy: None, topic: None, interval: None, once: false, stdout: false, tree: false, get: vec![], keep: false, clean: false, days: None, delete: false, wait: false, net: false, offline: false, setup: false, no_file: false, strict: false, dir: None, consumer: None, ack: None, wait_s: None, preamble: None, record: false, notify: false, check: false, since: None, refresh: false, gone: false, dry_run: false, send: false, room: None, hook: false };
     let mut it = argv.iter();
     let mut rest = false;
     while let Some(arg) = it.next() {
@@ -532,6 +544,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             "--clear" => a.clear = true,
             "--after" => a.after = Some(value("--after")?),
+            "--sub" => a.sub = Some(value("--sub")?),
             "--limit" => {
                 a.limit = Some(value("--limit")?.parse().ok().filter(|n| (1..=chat::MAX_LIMIT).contains(n)).ok_or(format!("--limit takes 1 to {}", chat::MAX_LIMIT))?)
             }
@@ -751,8 +764,8 @@ pub fn run(argv: &[String]) -> i32 {
         eprintln!("pud: --clear is for pud card; see pud --help");
         return 2;
     }
-    if args.command != "chat" && (args.after.is_some() || args.limit.is_some()) {
-        eprintln!("pud: --after and --limit are for pud chat; see pud --help");
+    if args.command != "chat" && (args.after.is_some() || args.limit.is_some() || args.sub.is_some()) {
+        eprintln!("pud: --after, --limit and --sub are for pud chat; see pud --help");
         return 2;
     }
     if args.build && (args.command != "room" || args.heavy) {
@@ -827,7 +840,7 @@ fn as_cmd(mut cfg: Config, args: &Args) -> i32 {
         Err(_) => return refuse("the command is not UTF-8".into()),
     };
     let args = match caller::argv(name, &caller.allow, &asked).and_then(|a| parse_args(&a)) {
-        Ok(a) => a,
+        Ok(a) => Args { by_caller: true, ..a },
         Err(e) => return refuse(e),
     };
     // Before any name is looked up, so that a caller cannot go on from here to another machine.
@@ -956,6 +969,8 @@ struct Row<'a> {
     /// With `--tree`: its subagents (running, or all with `--all`) and process groups.
     subs: Vec<&'a tree::Subagent>,
     groups: Vec<tree::Group>,
+    /// How many of its subagents run.
+    agents: u32,
     /// Since when it is stalled (ms), by the last look of `pud events`.
     stalled: Option<u64>,
     /// A `pud run` of its that goes on for well past its usual time.
@@ -1484,7 +1499,7 @@ fn events_look(cfg: &Config, store: &events::Store, errors: &mut [Option<String>
     let (prev, mut levels) = store.record();
     let (cur, answered, loads) = look(&cfg.machines, errors, Some(&mut levels), true);
     let now = session::now_ms();
-    // No seen marks: one overseer's pud read must not hide a turn's end from another.
+    // No seen marks: that the owner has looked must not hide a turn's end from an overseer.
     let (pushes, next) = watch::step(&prev, &cur, &answered, &[], now);
     let (started, ended) = watch::lifecycle(&prev, &cur, &answered);
     let life = |l: Vec<watch::Life>| l.into_iter().map(|l| (l.at, l.line)).collect::<Vec<_>>();
@@ -1924,10 +1939,16 @@ fn read(cfg: &Config, args: &Args) -> i32 {
     for line in &rows[rows.len().saturating_sub(lines as usize)..] {
         println!("{line}");
     }
-    if !s.session_id.is_empty() && let Err(e) = session::mark_seen(&session::seen_path(), s) {
+    saw(s);
+    0
+}
+
+/// Marks `s` seen, unless an agent asks: `done` is what the owner has not looked at yet.
+fn saw(s: &Session) {
+    let agent = std::env::var_os("CLAUDE_CODE_SESSION_ID").is_some_and(|v| !v.is_empty());
+    if !agent && !s.session_id.is_empty() && let Err(e) = session::mark_seen(&session::seen_path(), s) {
         eprintln!("pud: {e}");
     }
-    0
 }
 
 fn chat_cmd(cfg: &Config, args: &Args) -> i32 {
@@ -1952,15 +1973,16 @@ fn chat_cmd(cfg: &Config, args: &Args) -> i32 {
         return refuse(format!("{query} has no conversation that pud can read, only Claude sessions have; pud read shows its pane"));
     }
     let m = machines.iter().find(|m| &m.name == machine).expect("machine of a found session");
-    let chat = match chat::read(m, &s.session_id, args.after.as_deref(), args.limit.unwrap_or(chat::DEFAULT_LIMIT) as usize) {
+    let chat = match chat::read(m, &s.session_id, args.sub.as_deref(), args.after.as_deref(), args.limit.unwrap_or(chat::DEFAULT_LIMIT) as usize) {
         Ok(c) => c,
         Err(e) => return refuse(format!("{machine}: {e}")),
     };
     if args.json {
         let items: Vec<String> = chat.messages.iter().map(chat::Message::json).collect();
         println!(
-            "{{\"sessionId\":{},\"harness\":{},\"status\":{},\"more\":{},\"reset\":{},\"messages\":[{}]}}",
+            "{{\"sessionId\":{},{}\"harness\":{},\"status\":{},\"more\":{},\"reset\":{},\"messages\":[{}]}}",
             jstr(&s.session_id),
+            args.sub.as_ref().map_or(String::new(), |id| format!("\"sub\":{},", jstr(id))),
             jstr(s.harness_word()),
             jstr(&s.status),
             chat.more,
@@ -1968,20 +1990,16 @@ fn chat_cmd(cfg: &Config, args: &Args) -> i32 {
             items.join(",")
         );
     } else {
-        for c in &chat.messages {
-            let who = if c.from.is_empty() { c.role.word().to_string() } else { format!("{} {}", c.role.word(), plain(&c.from)) };
-            // What agents wrote never steers this terminal, nor starts a line, where it could pass for another message.
-            let text: Vec<String> = c.text.lines().map(plain).collect();
-            println!("{who}: {}{}", text.join("\n  "), if c.cut { " …" } else { "" });
-        }
+        chat.messages.iter().for_each(|c| println!("{}", c.plain()));
         if chat.reset {
             eprintln!("pud: that message is gone or too far back, so these are the newest and not only what is new");
         } else if chat.more {
             eprintln!("pud: there are older messages; --limit gets more");
         }
     }
-    if let Err(e) = session::mark_seen(&session::seen_path(), s) {
-        eprintln!("pud: {e}");
+    // A subagent's conversation is not the session's.
+    if args.sub.is_none() {
+        saw(s);
     }
     0
 }
@@ -2014,9 +2032,7 @@ fn attach(cfg: &Config, args: &Args) -> i32 {
         eprintln!("pud: --ro cannot switch inside tmux; run pud attach --ro from a plain terminal");
         return 2;
     }
-    if !s.session_id.is_empty() && let Err(e) = session::mark_seen(&session::seen_path(), s) {
-        eprintln!("pud: {e}");
-    }
+    saw(s);
     if switch {
         eprintln!("pud: inside tmux, switching this client to {name}");
     }
@@ -2068,18 +2084,16 @@ fn ls(cfg: &Config, args: &Args) -> i32 {
                     vec![]
                 },
                 groups: if args.tree { tree::groups(s.pid, &p.kids) } else { vec![] },
+                agents: limits::running(p, &s.session_id),
                 stalled: digest::stalled(&quiet, looked, &m.name, s),
                 slow: going.iter().filter(|g| m.is_local() && !g.session.is_empty() && g.session == s.session_id).find_map(|g| g.slow(&past)),
             })),
             Err(e) => eprintln!("pud: {}: {e}", m.name),
         }
     }
-    // Most urgent kind first; within a kind, the longest in that state first.
-    rows.sort_by(|a, b| {
-        (a.attn, a.s.status_updated_at, a.machine, a.s.pid).cmp(&(b.attn, b.s.status_updated_at, b.machine, b.s.pid))
-    });
+    session::sort(&mut rows, &machines, |r| (r.machine, r.s, r.attn));
     if args.json {
-        let items: Vec<String> = rows.iter().map(|r| ls_json(r, args.tree)).collect();
+        let items: Vec<String> = rows.iter().map(|r| ls_json(r, args.tree, !args.by_caller)).collect();
         println!("[{}]", items.join(","));
         return 0;
     }
@@ -2108,7 +2122,8 @@ fn ls(cfg: &Config, args: &Args) -> i32 {
         let quiet = r.stalled.map(|t| format!("  (stalled {})", session::age(now.saturating_sub(t)))).unwrap_or_default();
         let slow = r.slow.as_ref().map(|s| format!("  (slow: {s})")).unwrap_or_default();
         // Agents and other machines name these.
-        let all = format!("{:mw$}  {:7}  {:>4}  {:hw$}  {}  {}  {}{why}{quiet}{slow}", r.machine, r.attn.word(), time, who(r.s), dir(r.s), name, tmux) + &said;
+        let agents = if r.agents == 0 { String::new() } else { format!("  ({})", tree::agents(r.agents)) };
+        let all = format!("{:mw$}  {:7}  {:>4}  {:hw$}  {}  {}  {}{agents}{why}{quiet}{slow}", r.machine, r.attn.word(), time, who(r.s), dir(r.s), name, tmux) + &said;
         plain(&all)
     };
     // --tree: one indented line per subagent, then per process group.
@@ -2125,12 +2140,11 @@ fn ls(cfg: &Config, args: &Args) -> i32 {
         let mut repos: Vec<&str> = rows.iter().map(|r| r.s.repo()).collect();
         repos.sort();
         repos.dedup();
-        // Repos holding the most urgent session first (stable, so ties stay alphabetical).
-        repos.sort_by_key(|repo| rows.iter().filter(|r| r.s.repo() == *repo).map(|r| r.attn).min());
+        // Repos with a session that needs the owner first (stable, so both parts stay alphabetical).
+        repos.sort_by_key(|repo| !rows.iter().any(|r| r.s.repo() == *repo && r.s.needs_owner(r.attn)));
         for repo in repos {
             let group: Vec<&Row> = rows.iter().filter(|r| r.s.repo() == repo).collect();
-            let attn: Vec<Attention> = group.iter().map(|r| r.attn).collect();
-            println!("{} ({}): {}", plain(repo), group.len(), session::rollup(&attn));
+            println!("{} ({}): {}", plain(repo), group.len(), session::rollup_rows(group.iter().map(|r| (r.s, r.attn))));
             for r in group {
                 println!("  {}", line(r));
                 under(r, "  ");
@@ -2145,17 +2159,20 @@ fn ls(cfg: &Config, args: &Args) -> i32 {
     0
 }
 
-fn ls_json(r: &Row, with_tree: bool) -> String {
+fn ls_json(r: &Row, with_tree: bool, with_processes: bool) -> String {
     // `task` is the tmux option @pud_task that pud start sets on the session; null without one.
     // `harness` names what runs it, `agent` the agent (@pud_agent, or pi-run's), and `nsPid` a
     // claudejail session's pid inside its namespace (`pid` is the host's). A harness with no
     // session file has an empty sessionId, status "unknown" (pi-run: "busy") and, but for
     // pi-run, statusUpdatedAt 0.
+    // `needsOwner` is whether it stands in the first part of the list (docs/list-order.md).
+    // `runningSubagents` is their number; --tree lists them.
     // `why` names the background shell under a session whose turn is done, else null; `report` is what
     // it last said with pud report, and `card` what it put up with pud card, else null. `stalled` is since when (ms) by pud events, and `slow` a run of its that is
     // well past its usual time, else null. With --tree,
     // `subagents` and `processes` follow; without, they are left out.
     let opt = |v: &str| if v.is_empty() { "null".to_string() } else { jstr(v) };
+    let ms = |t: Option<u64>| t.map_or("null".to_string(), |t| t.to_string());
     let tree = if !with_tree {
         String::new()
     } else {
@@ -2164,12 +2181,15 @@ fn ls_json(r: &Row, with_tree: bool) -> String {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"id\":{},\"agentType\":{},\"model\":{},\"description\":{},\"finished\":{}}}",
+                    "{{\"id\":{},\"agentType\":{},\"model\":{},\"description\":{},\"finished\":{},\"parent\":{},\"startedAt\":{},\"updatedAt\":{}}}",
                     jstr(&a.id),
                     opt(&a.agent_type),
                     opt(&a.model),
                     jstr(&a.description),
-                    a.finished
+                    a.finished,
+                    opt(&a.parent),
+                    ms(a.started_at),
+                    ms(a.updated_at)
                 )
             })
             .collect();
@@ -2190,10 +2210,12 @@ fn ls_json(r: &Row, with_tree: bool) -> String {
                 )
             })
             .collect();
-        format!(",\"subagents\":[{}],\"processes\":[{}]", subs.join(","), groups.join(","))
+        // A command line can hold a secret that the conversation does not: none for a phone.
+        let processes = if with_processes { format!(",\"processes\":[{}]", groups.join(",")) } else { String::new() };
+        format!(",\"subagents\":[{}]{processes}", subs.join(","))
     };
     format!(
-        "{{\"machine\":{},\"pid\":{},\"sessionId\":{},\"cwd\":{},\"name\":{},\"status\":{},\"statusUpdatedAt\":{},\"attention\":\"{}\",\"tmux\":{},\"task\":{},\"harness\":{},\"agent\":{},\"nsPid\":{},\"why\":{},\"report\":{},\"card\":{},\"stalled\":{},\"slow\":{}{tree}}}",
+        "{{\"machine\":{},\"pid\":{},\"sessionId\":{},\"cwd\":{},\"name\":{},\"status\":{},\"statusUpdatedAt\":{},\"attention\":\"{}\",\"needsOwner\":{},\"tmux\":{},\"task\":{},\"harness\":{},\"agent\":{},\"nsPid\":{},\"runningSubagents\":{},\"why\":{},\"report\":{},\"card\":{},\"stalled\":{},\"slow\":{}{tree}}}",
         jstr(r.machine),
         r.s.pid,
         jstr(&r.s.session_id),
@@ -2202,12 +2224,15 @@ fn ls_json(r: &Row, with_tree: bool) -> String {
         jstr(&r.s.status),
         r.s.status_updated_at,
         r.attn.word(),
+        r.s.needs_owner(r.attn),
         jstr(&r.s.tmux),
         r.task.map_or("null".to_string(), jstr),
         jstr(r.s.harness_word()),
         opt(&r.s.agent),
         r.s.ns_pid.map_or("null".to_string(), |p| p.to_string()),
-        opt(&r.s.why),
+        r.agents,
+        // For a phone without the command, as with the processes.
+        opt(if with_processes { &r.s.why } else { r.s.why.split(':').next().unwrap_or("") }),
         r.s.report.as_ref().map_or("null".to_string(), |p| format!("{{\"state\":{},\"at\":{},\"text\":{}}}", jstr(&p.state), p.at, jstr(&p.text))),
         r.s.card.as_ref().map_or("null".to_string(), Card::json),
         r.stalled.map_or("null".to_string(), |t| t.to_string()),

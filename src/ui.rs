@@ -5,14 +5,18 @@
 //!
 //! Line input, not raw keys, so a phone keyboard's dictation and correction work. It types into a
 //! session only on an explicit `s <text>` or `i`, through the same gate as `pud send`, and never
-//! forces: a waiting session is answered in its pane.
+//! forces: a waiting session is answered in its pane. A session's screen lists its running subagents, and `a1` reads the
+//! first one's conversation; nothing can be sent to one.
 
 use crate::attach;
+use crate::chat;
 use crate::config::Machine;
+use crate::limits;
 use crate::probe;
 use crate::read;
 use crate::send;
 use crate::session::{self, Attention, Session};
+use crate::tree::{self, Subagent};
 use crate::wait;
 use std::io::{BufRead, IsTerminal, Write};
 use std::ops::ControlFlow;
@@ -23,6 +27,9 @@ pub struct Row {
     pub machine: String,
     pub s: Session,
     pub attn: Attention,
+    /// How many subagents it runs, and on its own screen which, oldest first.
+    pub agents: u32,
+    pub subs: Vec<Subagent>,
 }
 
 /// One line typed at the list.
@@ -63,6 +70,8 @@ pub enum Act {
     Open,
     Interrupt,
     Send(String),
+    /// Index into the subagents on screen, if there are that many.
+    Agent(usize),
     Bad(String),
 }
 
@@ -80,6 +89,7 @@ pub fn act(line: &str) -> Act {
         "q" => Act::Quit,
         "o" => Act::Open,
         "i" => Act::Interrupt,
+        a if a.strip_prefix('a').and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > 0) => Act::Agent(a[1..].trim().parse::<usize>().unwrap_or(1) - 1),
         "s" => Act::Bad("nothing to send; type s and then the text".into()),
         _ => Act::Bad("not sent; to reply, start with s and a space".into()),
     }
@@ -106,7 +116,14 @@ pub fn row_line(i: usize, r: &Row, remote: bool, now: u64, width: usize) -> Stri
         at => session::age(now.saturating_sub(at)),
     };
     let name = if r.s.name.is_empty() { r.s.harness_word() } else { &r.s.name };
-    fit(&format!("{:>2} {:7} {:>3} {place}: {name}", i + 1, r.attn.word(), age), width)
+    // Before the name, which may be cut.
+    let agents = if r.agents == 0 { String::new() } else { format!(" ({})", tree::agents(r.agents)) };
+    // Why it stands at the top, before the name, which may be cut.
+    let asks = match r.s.asks(r.attn) {
+        "" => String::new(),
+        why => format!(" [{why}]"),
+    };
+    fit(&format!("{:>2} {:7} {:>3} {place}{asks}{agents}: {name}", i + 1, r.attn.word(), age), width)
 }
 
 /// The last `lines` of a captured pane, without blank padding; ruled lines are cut to the screen
@@ -150,23 +167,23 @@ fn prompt(hint: &str) -> Option<String> {
     }
 }
 
-/// Every session on `machines`, in `pud ls` order, and a line per machine that failed.
-fn load(machines: &[Machine]) -> (Vec<Row>, Vec<String>) {
+/// Every session on `machines`, in `pud ls` order, and a line per machine that failed. `tree`: with their subagents.
+fn load(machines: &[Machine], tree: bool) -> (Vec<Row>, Vec<String>) {
     let seen = session::load_seen(&session::seen_path());
     let (mut rows, mut errors) = (vec![], vec![]);
-    for (m, p) in machines.iter().zip(probe::run_all(machines)) {
+    for (m, p) in machines.iter().zip(probe::run_all_with(machines, tree)) {
         match p {
-            Ok(p) => rows.extend(p.list.into_iter().chain(p.others).map(|s| Row {
+            Ok(p) => rows.extend(p.list.iter().chain(&p.others).cloned().map(|s| Row {
                 machine: m.name.clone(),
+                agents: limits::running(&p, &s.session_id),
+                subs: p.subs.iter().filter(|(id, a)| *id == s.session_id && !a.finished).map(|(_, a)| a.clone()).collect(),
                 attn: s.attention(session::seen_at(&seen, &s.session_id)),
                 s,
             })),
             Err(e) => errors.push(format!("{}: {e}", m.name)),
         }
     }
-    rows.sort_by(|a, b| {
-        (a.attn, a.s.status_updated_at, &a.machine, a.s.pid).cmp(&(b.attn, b.s.status_updated_at, &b.machine, b.s.pid))
-    });
+    session::sort(&mut rows, machines, |r| (&r.machine, &r.s, r.attn));
     (rows, errors)
 }
 
@@ -237,10 +254,54 @@ fn type_into(m: &Machine, s: &Session, text: Option<&str>) -> String {
     }
 }
 
+/// The most subagents a session's screen has a line for; it is a phone's.
+const SUBS: usize = 6;
+
+/// One subagent's conversation, to read only; it does not count as looking at the session. False quits the whole ui.
+fn show_agent(m: &Machine, s: &Session, a: &Subagent) -> bool {
+    let mut note = "";
+    loop {
+        let (cols, lines) = size();
+        clear();
+        println!("{}", fit(&tree::sub_line(a), cols));
+        match chat::read(m, &s.session_id, Some(&a.id), None, chat::DEFAULT_LIMIT as usize) {
+            Ok(c) => {
+                let text: Vec<String> = c.messages.iter().map(chat::Message::plain).collect();
+                // By the lines that the screen makes of them, so that the newest are on it.
+                let wrapped: Vec<String> = text.join("\n").lines().flat_map(|l| wrap(l, cols)).collect();
+                wrapped[wrapped.len().saturating_sub(lines.saturating_sub(4).max(5))..].iter().for_each(|l| println!("{l}"));
+            }
+            Err(e) => println!("{e}"),
+        }
+        if !note.is_empty() {
+            println!("* {note}");
+        }
+        let Some(line) = prompt("Enter refresh, b back") else { return false };
+        note = match act(&line) {
+            Act::Back => return true,
+            Act::Quit => return false,
+            Act::Refresh => "",
+            _ => "not sent: a subagent can only be read; b goes back to its session",
+        };
+    }
+}
+
+/// `line` in pieces of at most `width` characters.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let all: Vec<char> = line.chars().collect();
+    if all.is_empty() { vec![String::new()] } else { all.chunks(width.max(1)).map(|c| c.iter().collect()).collect() }
+}
+
 /// One session's screen. False quits the whole ui.
 fn show(machines: &[Machine], mut r: Row) -> bool {
     let Some(m) = machines.iter().find(|m| m.name == r.machine) else { return true };
     let mut note = String::new();
+    // The list has only their number.
+    if r.agents > 0
+        && let Some(new) = again(&load(std::slice::from_ref(m), true).0, &r)
+    {
+        r = new.clone();
+    }
     loop {
         let (cols, lines) = size();
         clear();
@@ -253,7 +314,7 @@ fn show(machines: &[Machine], mut r: Row) -> bool {
         } else {
             match read::capture(m, read::pane(&r.s.tmux), read::DEFAULT_LINES) {
                 Ok(t) => {
-                    tail(&t, lines.saturating_sub(5).max(5), cols).iter().for_each(|l| println!("{l}"));
+                    tail(&t, lines.saturating_sub(5 + r.subs.len().min(SUBS + 1)).max(5), cols).iter().for_each(|l| println!("{l}"));
                     if let Some(e) = mark_seen(&r.s) {
                         note = e;
                     }
@@ -261,11 +322,18 @@ fn show(machines: &[Machine], mut r: Row) -> bool {
                 Err(e) => println!("{e}"),
             }
         }
+        for (i, a) in r.subs.iter().take(SUBS).enumerate() {
+            println!("{}", fit(&format!("a{} {}", i + 1, tree::sub_line(a)), cols));
+        }
+        if r.subs.len() > SUBS {
+            println!("and {} more agents, up to a{}", r.subs.len() - SUBS, r.subs.len());
+        }
         if !note.is_empty() {
             println!("* {note}");
         }
         note.clear();
-        let Some(line) = prompt("o open, s <text> send, i stop, b back") else { return false };
+        let hint = if r.subs.is_empty() { "o open, s <text> send, i stop, b back" } else { "o open, s <text> send, i stop, a1 agent, b back" };
+        let Some(line) = prompt(hint) else { return false };
         match act(&line) {
             Act::Back => return true,
             Act::Quit => return false,
@@ -278,13 +346,21 @@ fn show(machines: &[Machine], mut r: Row) -> bool {
                 ControlFlow::Break(()) => return false,
                 ControlFlow::Continue(said) => note = said,
             },
+            Act::Agent(i) => match r.subs.get(i) {
+                Some(a) => {
+                    if !show_agent(m, &r.s, a) {
+                        return false;
+                    }
+                }
+                None => note = format!("no agent a{}", i + 1),
+            },
             Act::Interrupt => note = type_into(m, &r.s, None),
             Act::Send(t) => {
                 println!("sending…");
                 note = type_into(m, &r.s, Some(&t));
             }
         }
-        let (rows, errors) = load(std::slice::from_ref(m));
+        let (rows, errors) = load(std::slice::from_ref(m), true);
         match again(&rows, &r) {
             Some(new) => r = new.clone(),
             None if errors.is_empty() => note = "this session has ended".into(),
@@ -296,11 +372,10 @@ fn show(machines: &[Machine], mut r: Row) -> bool {
 pub fn run(machines: &[Machine]) -> i32 {
     let mut note = String::new();
     loop {
-        let (rows, errors) = load(machines);
+        let (rows, errors) = load(machines, false);
         let (cols, _) = size();
         clear();
-        let attn: Vec<Attention> = rows.iter().map(|r| r.attn).collect();
-        println!("{}", fit(&format!("pud: {} sessions, {}", rows.len(), session::rollup(&attn)), cols));
+        println!("{}", fit(&format!("pud: {} sessions, {}", rows.len(), session::rollup_rows(rows.iter().map(|r| (&r.s, r.attn)))), cols));
         let now = session::now_ms();
         for (i, r) in rows.iter().enumerate() {
             println!("{}", row_line(i, r, machines.iter().any(|m| m.name == r.machine && !m.is_local()), now, cols));
@@ -329,7 +404,7 @@ pub fn run(machines: &[Machine]) -> i32 {
                 }
                 // The owner saw it up to the moment of detaching.
                 if note.is_empty()
-                    && let Some(new) = again(&load(std::slice::from_ref(m)).0, r)
+                    && let Some(new) = again(&load(std::slice::from_ref(m), false).0, r)
                     && let Some(e) = mark_seen(&new.s)
                 {
                     note = e;
@@ -345,7 +420,7 @@ mod tests {
 
     fn row(name: &str) -> Row {
         let s = Session { name: name.into(), cwd: "/home/x/r/website".into(), status_updated_at: 1_000, ..Default::default() };
-        Row { machine: "laptop".into(), s, attn: Attention::Waiting }
+        Row { machine: "laptop".into(), s, attn: Attention::Waiting, agents: 0, subs: vec![] }
     }
 
     #[test]
@@ -366,7 +441,8 @@ mod tests {
         assert_eq!(act("S Yes"), Act::Send("Yes".into()));
         assert_eq!(act("O"), Act::Open);
         assert_eq!(act(""), Act::Refresh);
-        for bad in ["s", "s ", "run the tests", "stop", "ok"] {
+        assert_eq!((act("a1"), act("A 12\n")), (Act::Agent(0), Act::Agent(11)));
+        for bad in ["s", "s ", "run the tests", "stop", "ok", "a", "a0", "a1x", "all"] {
             assert!(matches!(act(bad), Act::Bad(_)), "{bad}");
         }
     }
@@ -378,6 +454,11 @@ mod tests {
         assert_eq!(line, " 1 waiting  1m website: Signup flow fix…");
         assert_eq!(line.chars().count(), 40);
         assert!(row_line(0, &r, true, 61_000, 80).contains("laptop/website: "));
+        assert!(row_line(0, &Row { agents: 2, ..r.clone() }, false, 61_000, 40).contains(" website (2 agents): Sign"));
+        assert_eq!(wrap("abcde", 2), ["ab", "cd", "e"]);
+        let mut r = Row { attn: Attention::Busy, ..r };
+        r.s.report = Some(crate::report::Report { state: "blocked".into(), ..Default::default() });
+        assert_eq!(row_line(0, &r, false, 61_000, 40), " 1 busy     1m website [blocked]: Signu…");
         assert_eq!(fit("a\x1b[2Jb", 10), "a[2Jb");
     }
 

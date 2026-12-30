@@ -54,7 +54,7 @@ pud status                       # every machine: state, sessions, load, memory,
 pud login desktop                # open the SSH connection to a "manual" machine
 pud pick                         # which machine a new session should go to
 pud start ~/r/myproject "fix the failing test"   # claude in tmux on that machine
-pud ls                           # every live agent session, waiting ones first
+pud ls                           # every live agent session, those that need you first
 pud read <session>               # its last lines
 pud attach <session>             # its tmux pane
 pud send <session> "go on"       # type into it
@@ -103,6 +103,7 @@ pud events --consumer lead --wait 60   # the same from a log, kept until --ack
   (`pud start --preamble`).
 - [docs/agent-limit-hook.md](docs/agent-limit-hook.md): a hook that holds a limit on subagents,
   and the status line that tells pud how much of the Claude usage limit is gone.
+- [docs/list-order.md](docs/list-order.md): why a session stands where it does in the list, and what moves it.
 - [docs/events-record.md](docs/events-record.md): a watcher that keeps the event log going and says
   when a session needs you. `pud digest` is one page of what happened.
 

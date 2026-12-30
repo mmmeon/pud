@@ -64,6 +64,11 @@ pub struct Subagent {
     /// What it ran on: `pickedEffortModel`, else `model`.
     pub model: String,
     pub finished: bool,
+    /// The subagent that started it, as an `id`; empty when the session did.
+    pub parent: String,
+    /// When it got its task and when its transcript was last written (ms); `None` where the probe could not say.
+    pub started_at: Option<u64>,
+    pub updated_at: Option<u64>,
 }
 
 /// `sub=<session id>\t<agent-id>\t<meta.json on one line>`: (session id, subagent), or none for
@@ -85,6 +90,7 @@ pub fn parse_sub(v: &str) -> Option<(String, Subagent)> {
             ("description", Json::Str(v)) => s.description = v.replace(['\n', '\t'], " "),
             ("pickedEffortModel", Json::Str(v)) => s.model = v,
             ("model", Json::Str(v)) => model = v,
+            ("parentAgentId", Json::Str(v)) if !v.is_empty() => s.parent = format!("agent-{v}"),
             // One that was stopped does not always say finished.
             ("finished" | "stoppedByUser", Json::Bool(b)) => s.finished |= b,
             _ => {}
@@ -98,6 +104,29 @@ pub fn parse_sub(v: &str) -> Option<(String, Subagent)> {
         return None;
     }
     Some((sid.to_string(), s))
+}
+
+/// `2 agents`, empty when none run.
+pub fn agents(n: u32) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 agent".into(),
+        n => format!("{n} agents"),
+    }
+}
+
+/// Puts the time in `subt=<session id>\t<agent-id>\tstart|wrote\t<when>` on its subagent, which comes before it. The first counts: later ones are of another copy.
+pub fn sub_time(subs: &mut [(String, Subagent)], v: &str) {
+    let f: Vec<&str> = v.split('\t').collect();
+    let [sid, id, what, when] = f[..] else { return };
+    let id = id.trim_end_matches(".jsonl");
+    let Some((_, s)) = subs.iter_mut().find(|(i, s)| i == sid && s.id == id) else { return };
+    match what {
+        // With the thousandths: several are often started in one second.
+        "start" if s.started_at.is_none() => s.started_at = when.get(..19).and_then(|t| crate::events::since(t, 0)).map(|t| t + when.get(20..23).and_then(|ms| ms.parse().ok()).unwrap_or(0)),
+        "wrote" if s.updated_at.is_none() => s.updated_at = when.trim().parse::<u64>().ok().and_then(|t| t.checked_mul(1000)),
+        _ => {}
+    }
 }
 
 /// What a group of processes is.

@@ -45,6 +45,8 @@ fn built() -> Command {
     c.env("PUD_LOAD", "0.1");
     // For the tests that set none: what pud remembers never goes to the owner's own.
     OWN.with(|d| c.env("XDG_STATE_HOME", d.join("state")).env("TMPDIR", d));
+    // The owner's shell, also when an agent runs the tests. A test for an agent sets it again.
+    c.env_remove("CLAUDE_CODE_SESSION_ID");
     c
 }
 
@@ -361,11 +363,11 @@ fn states(out: &str) -> Vec<&str> {
 }
 
 #[test]
-fn ls_sorts_waiting_done_busy_idle_and_lists_non_pud_sessions() {
+fn ls_puts_those_that_need_the_owner_first_and_lists_non_pud_sessions() {
     let (code, out, err) = pud_ls("ls", &[], Some("a 1000\n"));
     assert_eq!(code, 0, "{err}");
     // a was seen at its current state, d was not.
-    assert_eq!(states(&out), ["waiting", "done", "busy", "idle"], "{out}");
+    assert_eq!(states(&out), ["waiting", "done", "idle", "busy"], "{out}");
     assert!(out.lines().nth(1).unwrap().ends_with("/w/beta  ask me  pud-beta-1:@2.%2"), "{out}");
     assert!(out.contains("/w/alpha  build  -"), "{out}");
 }
@@ -390,11 +392,11 @@ fn ls_shows_other_harnesses_and_keeps_its_json_keys() {
     let (code, out, err) = pud_ls_ps("lsother", &["--json"], None, &ps);
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.matches("\"harness\":\"claude\"").count(), 4, "{out}");
-    assert!(out.contains("\"pid\":9001,\"sessionId\":\"\",\"cwd\":\"\",\"name\":\"\",\"status\":\"unknown\",\"statusUpdatedAt\":0,\"attention\":\"unknown\",\"tmux\":\"\",\"task\":null,\"harness\":\"opencode\",\"agent\":null,\"nsPid\":null,\"why\":null,\"report\":null,\"card\":null,\"stalled\":null,\"slow\":null}"), "{out}");
+    assert!(out.contains("\"pid\":9001,\"sessionId\":\"\",\"cwd\":\"\",\"name\":\"\",\"status\":\"unknown\",\"statusUpdatedAt\":0,\"attention\":\"unknown\",\"needsOwner\":false,\"tmux\":\"\",\"task\":null,\"harness\":\"opencode\",\"agent\":null,\"nsPid\":null,\"runningSubagents\":0,\"why\":null,\"report\":null,\"card\":null,\"stalled\":null,\"slow\":null}"), "{out}");
     assert!(out.contains("\"pid\":9002,") && out.contains("\"harness\":\"codex\""), "{out}");
     assert!(!out.contains("9003") && !out.contains("9004"), "{out}");
     let (_, text, _) = pud_ls_ps("lsother2", &[], None, &ps);
-    assert_eq!(states(&text), ["waiting", "done", "done", "busy", "unknown", "unknown"], "{text}");
+    assert_eq!(states(&text), ["done", "waiting", "done", "busy", "unknown", "unknown"], "{text}");
     assert_eq!(text.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), ["machine", "state", "time", "harness", "directory", "name", "tmux"], "{text}");
     assert!(text.contains("unknown     -  opencode  -  -  -"), "{text}");
 }
@@ -449,7 +451,7 @@ fn ls_tree_shows_subagents_process_groups_and_background_shells() {
     assert_eq!(code, 0, "{err}");
     // The idle sessions have a shell running, with its command; nothing is done.
     let rows: Vec<&str> = out.lines().skip(1).filter(|l| !l.starts_with(' ')).collect();
-    assert_eq!(rows.iter().map(|l| l.split_whitespace().nth(1).unwrap()).collect::<Vec<_>>(), ["waiting", "shell", "shell", "busy"], "{out}");
+    assert_eq!(rows.iter().map(|l| l.split_whitespace().nth(1).unwrap()).collect::<Vec<_>>(), ["waiting", "shell", "busy", "shell"], "{out}");
     assert!(rows.iter().filter(|l| l.ends_with("(background shell: cargo test)")).count() == 2, "{out}");
     assert!(out.contains("\n  agent general-opus-medium opus-5-5: task #14\n"), "{out}");
     assert!(!out.contains("quick-review") && !out.contains("agent-bad"), "{out}");
@@ -459,18 +461,24 @@ fn ls_tree_shows_subagents_process_groups_and_background_shells() {
     let (_, out, _) = pud_ls_tree("lstree2", &["--tree", "--all"], &tree);
     assert!(out.contains("\n  agent quick-review sonnet-5-5: look (finished)\n"), "{out}");
     let (_, out, _) = pud_ls_tree("lstree3", &["--tree", "--json"], &tree);
-    assert!(out.contains("\"why\":\"background shell: cargo test\",\"report\":null,\"card\":null,\"stalled\":null,\"slow\":null,\"subagents\":[{\"id\":\"agent-r1\",\"agentType\":\"general-opus-medium\",\"model\":\"claude-opus-5-5\",\"description\":\"task #14\",\"finished\":false}],\"processes\":[{\"class\":\"build\",\"command\":\"cargo test\",\"count\":1,\"processes\":4,\"rss_kb\":1853000,\"seconds\":40,\"shell\":true,\"inner\":{\"name\":\"rustc\",\"count\":2}},"), "{out}");
+    assert!(out.contains("\"why\":\"background shell: cargo test\",\"report\":null,\"card\":null,\"stalled\":null,\"slow\":null,\"subagents\":[{\"id\":\"agent-r1\",\"agentType\":\"general-opus-medium\",\"model\":\"claude-opus-5-5\",\"description\":\"task #14\",\"finished\":false,\"parent\":null,\"startedAt\":null,\"updatedAt\":null}],\"processes\":[{\"class\":\"build\",\"command\":\"cargo test\",\"count\":1,\"processes\":4,\"rss_kb\":1853000,\"seconds\":40,\"shell\":true,\"inner\":{\"name\":\"rustc\",\"count\":2}},"), "{out}");
+    // The number is on the row with and without --tree: neither the finished one nor the broken file counts.
+    for args in [&["--tree"][..], &[]] {
+        let (_, out, _) = pud_ls_tree("lstree5", args, &tree);
+        assert!(out.matches(" agent").count() == 1 + args.len() && out.contains("main:@1.%1  (1 agent)  (background shell: cargo test)\n"), "{out}");
+    }
     // Without --tree, the reason still shows and the keys stay as they were plus why.
     let (_, out, _) = pud_ls_tree("lstree4", &["--json"], &tree);
     assert!(!out.contains("\"subagents\"") && out.contains("\"attention\":\"shell\""), "{out}");
+    assert!(out.matches("\"runningSubagents\":1,").count() == 1 && out.matches("\"runningSubagents\":0,").count() == 3, "{out}");
 }
 
 #[test]
 fn ls_groups_by_repo() {
-    let (code, out, _) = pud_ls("lsby", &["--by", "repo"], None);
+    let (code, out, _) = pud_ls("lsby", &["--by", "repo"], Some("a 1000\n"));
     assert_eq!(code, 0);
     let heads: Vec<&str> = out.lines().filter(|l| !l.starts_with(' ')).skip(1).collect();
-    assert_eq!(heads, ["beta (1): 1 waiting", "alpha (2): 1 done", "gamma (1): 1 done"], "{out}");
+    assert_eq!(heads, ["beta (1): 1 waiting", "gamma (1): 1 done", "alpha (2): -"], "{out}");
 }
 
 #[test]
@@ -609,6 +617,14 @@ fn read_tails_a_real_pane_and_marks_it_seen() {
         ),
     )
     .unwrap();
+    // An agent's read shows the same and marks nothing.
+    std::fs::write(dir.join("machines.toml"), "[[machine]]\nname = \"here\"\n").unwrap();
+    let mut agent = built();
+    agent.arg("--config").arg(dir.join("machines.toml")).args(["read", "tail-me"]).env("CLAUDE_CODE_SESSION_ID", "overseer");
+    agent.env("CLAUDE_CONFIG_DIR", dir.join("claude")).env("XDG_STATE_HOME", dir.join("state")).env("TMUX_TMPDIR", &dir).env_remove("TMUX");
+    let out = agent.output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("three"), "{out:?}");
+    assert!(!dir.join("state/pud/seen").exists());
     let (code, out, err) = pud_read(&dir, &["tail-me", "--lines", "2"]);
     let _ = tmux(&["kill-server"]);
     assert_eq!(code, 0, "{err}");
@@ -814,6 +830,7 @@ fn pud_as(dir: &std::path::Path, name: &str, asked: Option<&str>) -> Ran {
         .env("TMUX_TMPDIR", dir)
         .env("PUD_SEND_HOLD_MS", "100")
         .env("PUD_SEND_READ_MS", "500")
+        .envs(dir.join("tree").exists().then(|| ("PUD_PS_TREE", dir.join("tree"))))
         // sshd may pass no locale on.
         .env_remove("LANG")
         .env_remove("LC_ALL")
@@ -909,6 +926,81 @@ fn chat_gives_the_conversation_and_then_only_what_is_new() {
         let (code, _, err) = pud_send(&dir, args, None);
         assert!(code == 2 && err.contains(want), "{args:?}: {err}");
     }
+}
+
+#[test]
+fn only_the_owners_look_turns_done_into_idle() {
+    let dir = Scratch::new("saw");
+    fake_sessions(&dir);
+    let project = dir.join("claude/projects/-w");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("a.jsonl"), "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"T\",\"origin\":{\"kind\":\"human\"},\"message\":{\"content\":\"hi\"}}\n").unwrap();
+    let cfg = dir.join("machines.toml");
+    std::fs::write(&cfg, "[[machine]]\nname = \"here\"\n").unwrap();
+    std::fs::write(dir.join("ps"), "").unwrap();
+    let run = |args: &[&str], agent: Option<&str>| {
+        let mut c = built();
+        c.arg("--config").arg(&cfg).args(args).env("CLAUDE_CONFIG_DIR", dir.join("claude")).env("CLAUDEJAIL_HOME", dir.join("jail"));
+        c.env("XDG_STATE_HOME", dir.join("state")).env("PUD_PS", dir.join("ps")).env("TMUX_TMPDIR", &dir).env_remove("TMUX");
+        if let Some(id) = agent {
+            c.env("CLAUDE_CODE_SESSION_ID", id);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let state = || {
+        let out = run(&["ls"], None);
+        out.lines().find(|l| l.contains("tidy")).unwrap().split_whitespace().nth(1).unwrap().to_string()
+    };
+    assert_eq!(state(), "done");
+    assert_eq!(run(&["chat", "tidy"], Some("overseer")), "user: hi\n");
+    assert!(state() == "done" && !dir.join("state/pud/seen").exists());
+    // An empty one is no session.
+    run(&["chat", "tidy"], Some(""));
+    assert_eq!(state(), "idle");
+}
+
+#[test]
+fn chat_sub_gives_a_subagents_conversation_and_leaves_the_session_unseen() {
+    let dir = Scratch::new("chat-sub");
+    fake_sessions(&dir);
+    let session = dir.join("claude/projects/-w/a");
+    std::fs::create_dir_all(session.join("subagents")).unwrap();
+    let file = session.join("subagents/agent-1f.jsonl");
+    let line = |id: &str, text: &str| format!("{{\"type\":\"user\",\"isSidechain\":true,\"uuid\":\"{id}\",\"timestamp\":\"T\",\"message\":{{\"content\":\"{text}\"}}}}\n");
+    std::fs::write(&file, line("t1", "count them")).unwrap();
+    let (code, out, err) = pud_send(&dir, &["chat", "tidy", "--sub", "agent-1f"], None);
+    assert_eq!((code, out.as_str()), (0, "peer parent: count them\n"), "{err}");
+    let (_, out, _) = pud_send(&dir, &["chat", "tidy", "--sub", "agent-1f", "--json", "--after", "t1"], None);
+    assert_eq!(out, "{\"sessionId\":\"a\",\"sub\":\"agent-1f\",\"harness\":\"claude\",\"status\":\"idle\",\"more\":false,\"reset\":false,\"messages\":[]}\n");
+    assert!(!dir.join("state/pud/seen").exists());
+    for id in ["agent-2", "../a", "", "$(id)"] {
+        let (code, _, err) = pud_send(&dir, &["chat", "tidy", "--sub", id], None);
+        assert!(code == 1 && err.contains("ids are in pud ls --tree --all --json"), "{id}: {err}");
+    }
+    let (code, _, err) = pud_send(&dir, &["ls", "--sub", "x"], None);
+    assert!(code == 2 && err.contains("are for pud chat"), "{err}");
+    // The phone's key may, with the right to chat, and finds the ids with the right to ls. It is not shown the processes.
+    std::fs::write(session.join("subagents/agent-1f.meta.json"), "{\"agentType\":\"general\",\"description\":\"count\"}").unwrap();
+    let (code, out, err) = pud_as(&dir, "phone", Some("pud ls --json --tree"));
+    assert!(code == 0 && out.contains("\"subagents\":[{\"id\":\"agent-1f\"") && !out.contains("\"processes\""), "{out}{err}");
+    // Nor the command in `why`: a shell under this test process, which every fake session has as its pid.
+    let me = std::process::id();
+    std::fs::write(dir.join("tree"), format!("  9100 {me}  3000  40 /bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'tool --key hunter2' < /dev/null && pwd -P >| /tmp/cwd\n")).unwrap();
+    for asked in ["pud ls --json", "pud ls --json --tree"] {
+        let (_, out, _) = pud_as(&dir, "phone", Some(asked));
+        assert!(out.contains("\"why\":\"background shell\"") && !out.contains("hunter2"), "{out}");
+    }
+    let (code, out, err) = pud_as(&dir, "phone", Some("pud chat a --json --sub agent-1f"));
+    assert!(code == 0 && out.contains("\"sub\":\"agent-1f\"") && out.contains("count them"), "{out}{err}");
+    let (code, _, err) = pud_as(&dir, "watcher", Some("pud chat a --json --sub agent-1f"));
+    assert!(code == 2 && err.contains("watcher may not use chat"), "{err}");
+    assert!(!dir.join("state/pud/seen").exists());
+    // A link in the place of a directory is not followed.
+    std::fs::rename(&session, dir.join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), &session).unwrap();
+    assert!(pud_send(&dir, &["chat", "tidy", "--sub", "agent-1f"], None).2.contains("no subagent agent-1f"));
 }
 
 #[test]
@@ -1040,6 +1132,12 @@ fn ui_lists_reads_and_sends_by_number() {
     .unwrap();
     let cfg = dir.join("machines.toml");
     std::fs::write(&cfg, "[[machine]]\nname = \"here\"\nbudget = 50\n").unwrap();
+    // One subagent that runs, whose conversation can be read, and one that is over.
+    let subs = dir.join("claude/projects/-x-demo/abc123/subagents");
+    std::fs::create_dir_all(&subs).unwrap();
+    std::fs::write(subs.join("agent-1f.meta.json"), "{\"agentType\":\"general\",\"description\":\"count them\"}").unwrap();
+    std::fs::write(subs.join("agent-2f.meta.json"), "{\"agentType\":\"general\",\"description\":\"long over\",\"finished\":true}").unwrap();
+    std::fs::write(subs.join("agent-1f.jsonl"), "{\"type\":\"user\",\"isSidechain\":true,\"uuid\":\"t1\",\"timestamp\":\"2026-12-28T00:00:00.000Z\",\"message\":{\"content\":\"how many files\"}}\n").unwrap();
     // An empty PUD_PS: no other agent of this machine gets a row, so the session is number 1.
     std::fs::write(dir.join("ps"), "").unwrap();
     let mut child = built()
@@ -1058,18 +1156,18 @@ fn ui_lists_reads_and_sends_by_number() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"9\n1\nnot a command\ns typed-text\nb\nq\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"9\n1\nnot a command\na2\na1\ns not-for-it\nb\ns typed-text\nb\nq\n").unwrap();
     let out = child.wait_with_output().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let shown = tmux(&["capture-pane", "-p", "-t", &pane]).unwrap();
     let _ = tmux(&["kill-server"]);
     let out_text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{out_text}");
-    for want in [" 1 done ", "demo: cat", "* no session 9", "hello-pane", "* not sent; to reply", "here:cat: sent"] {
+    for want in [" 1 done ", "demo (1 agent): cat", "\na1 agent general: count them\n", "* no agent a2", "peer parent: how many files\n", "* not sent: a subagent can only be read", "* no session 9", "hello-pane", "* not sent; to reply", "here:cat: sent"] {
         assert!(out_text.contains(want), "{want} missing: {out_text}");
     }
     let shown = String::from_utf8_lossy(&shown.stdout);
-    assert!(shown.contains("typed-text") && !shown.contains("not a command"), "{shown}");
+    assert!(shown.contains("typed-text") && !shown.contains("not a command") && !shown.contains("not-for-it") && !out_text.contains("long over"), "{shown}");
     assert!(std::fs::read_to_string(dir.join("state/pud/seen")).unwrap().contains("abc123 5"));
 }
 
@@ -2213,11 +2311,20 @@ fn events_come_again_until_acknowledged() {
     assert!(events("", &["--consumer", "two", "--ack", "7"]).2.contains("given nothing after 6"));
     let (code, _, err) = events("", &["--consumer", "onee", "--ack", "6", "--wait", "9"]);
     assert!(code == 1 && err.contains("no consumer onee yet"), "{err}");
+    let log = dir.join("state/pud/events/log");
+    let logged = |text: &str| {
+        let ok = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::read_to_string(&log).unwrap().contains(text)
+        });
+        assert!(ok, "{text} is not in the log");
+    };
     // Its own turns do not wake it, and --ack --wait goes on to the next event.
     let waiter = command("c", &["--consumer", "one", "--ack", "6", "--wait", "20", "--interval", "1"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     set("c", "waiting", 10_000);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // Not until it was looked at: both in one look would have other numbers.
+    logged("waiting\there\tc\t");
     set("a", "waiting", 11_000);
     let out = String::from_utf8_lossy(&waiter.wait_with_output().unwrap().stdout).into_owned();
     assert_eq!(out, "8\t1970-01-01T00:00:11Z\twaiting\there\ta\twaiting\t/w/x\tn\n");
@@ -2232,14 +2339,6 @@ fn events_come_again_until_acknowledged() {
         }
     }
     let rec = Rec(command("", &["--record", "--interval", "1"]).spawn().unwrap());
-    let log = dir.join("state/pud/events/log");
-    let logged = |text: &str| {
-        let ok = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            std::fs::read_to_string(&log).unwrap().contains(text)
-        });
-        assert!(ok, "{text} is not in the log");
-    };
     set("rec", "waiting", 9_100);
     logged("waiting\there\trec\t");
     assert!(events("", &["--record"]).2.contains("one is enough"));

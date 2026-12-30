@@ -19,6 +19,8 @@ pub struct Session {
     pub status: String,
     /// Milliseconds since the epoch.
     pub status_updated_at: u64,
+    /// When the session was started (ms); 0 when its file does not say, or it has none.
+    pub started_at: u64,
     /// `session:@window.%pane`, empty when not in tmux.
     pub tmux: String,
     /// Which harness runs it (`claude`, `claudejail`, `pi-run`, `opencode`…); empty reads as claude.
@@ -37,8 +39,8 @@ pub struct Session {
     pub card: Option<Card>,
 }
 
-/// What a session needs from the owner. Declaration order is the sort order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// What a session needs from the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attention {
     Waiting,
     /// Went idle after the owner last looked.
@@ -76,6 +78,23 @@ impl Session {
             "idle" => Attention::Done,
             "unknown" => Attention::Unknown,
             _ => Attention::Busy,
+        }
+    }
+
+    /// Whether it stands with those that need the owner, at the top of the list: it waits, its turn ended unseen, it has a
+    /// card with an open question, or its last report says so.
+    pub fn needs_owner(&self, attn: Attention) -> bool {
+        matches!(attn, Attention::Waiting | Attention::Done)
+            || self.card.as_ref().is_some_and(|c| !c.answers.is_empty() && c.answered.is_none())
+            || self.report.as_ref().is_some_and(|r| ["blocked", "needs-owner"].contains(&r.state.as_str()))
+    }
+
+    /// Why it needs the owner where its state does not say so: `card`, or its report's state; else empty.
+    pub fn asks(&self, attn: Attention) -> &str {
+        match &self.report {
+            _ if !self.needs_owner(attn) || matches!(attn, Attention::Waiting | Attention::Done) => "",
+            Some(r) if ["blocked", "needs-owner"].contains(&r.state.as_str()) => &r.state,
+            _ => "card",
         }
     }
 
@@ -129,6 +148,7 @@ impl Session {
                 ("name", Json::Str(v)) => s.name = v,
                 ("status", Json::Str(v)) => s.status = v,
                 ("statusUpdatedAt", Json::Num(n)) => s.status_updated_at = n.parse().unwrap_or(0),
+                ("startedAt", Json::Num(n)) => s.started_at = n.parse().unwrap_or(0),
                 ("tmux", Json::Str(v)) => s.tmux = v,
                 ("pidDomain", Json::Str(v)) => s.pid_ns = crate::harness::domain_inode(&v),
                 _ => {}
@@ -184,6 +204,20 @@ pub fn only<'a>(hits: &[&'a (String, Session)], query: &str, machines: &[Machine
     }
 }
 
+/// Puts `rows` in the order of every list of sessions: those that need the owner, then all others, and in both by
+/// machine as in `machines`, directory, and start. What a session does moves its row only when it starts or stops
+/// needing the owner.
+pub fn sort<T>(rows: &mut [T], machines: &[Machine], of: impl Fn(&T) -> (&str, &Session, Attention)) {
+    rows.sort_by(|a, b| {
+        let place = |r| {
+            let (machine, s, attn): (&str, &Session, Attention) = of(r);
+            // One whose directory is not known goes last on its machine.
+            (!s.needs_owner(attn), machines.iter().position(|m| m.name == machine), s.cwd.is_empty(), &s.cwd, s.started_at, s.pid, &s.session_id)
+        };
+        place(a).cmp(&place(b))
+    });
+}
+
 /// "2 waiting, 1 done" for the sessions that need the owner, `-` when none do.
 pub fn rollup(attn: &[Attention]) -> String {
     let n = |a| attn.iter().filter(|&&x| x == a).count();
@@ -193,6 +227,17 @@ pub fn rollup(attn: &[Attention]) -> String {
         .map(|a| format!("{} {}", n(a), a.word()))
         .collect();
     if parts.is_empty() { "-".into() } else { parts.join(", ") }
+}
+
+/// [`rollup`] of rows in a list, and how many more stand at the top for a card or a report.
+pub fn rollup_rows<'a>(rows: impl Iterator<Item = (&'a Session, Attention)>) -> String {
+    let rows: Vec<_> = rows.collect();
+    let states = rollup(&rows.iter().map(|(_, a)| *a).collect::<Vec<_>>());
+    match rows.iter().filter(|(s, a)| !s.asks(*a).is_empty()).count() {
+        0 => states,
+        n if states == "-" => format!("{n} by card or report"),
+        n => format!("{states}, {n} by card or report"),
+    }
 }
 
 /// `5s`, `12m`, `3h`, `2d`.
@@ -244,14 +289,45 @@ pub fn mark_seen(path: &Path, s: &Session) -> Result<(), String> {
     if s.session_id.is_empty() || s.session_id.contains(char::is_whitespace) {
         return Err("session has no usable id".into());
     }
-    let mut seen = load_seen(path);
-    seen.retain(|(i, _)| i != &s.session_id);
-    seen.push((s.session_id.clone(), s.status_updated_at));
+    let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        std::fs::create_dir_all(dir).map_err(err)?;
     }
+    // The file itself, where someone keeps it elsewhere and has a link here.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Two marks at once would lose one. Without a lock, or when it is held for long, the mark is made all the same.
+    let mut held = false;
+    let lock = std::fs::File::options().append(true).create(true).open(path.with_extension("lock"));
+    for _ in 0..20 {
+        match lock.as_ref().map(std::fs::File::try_lock) {
+            Ok(Err(std::fs::TryLockError::WouldBlock)) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            got => {
+                held = matches!(got, Ok(Ok(())));
+                break;
+            }
+        }
+    }
+    let mut seen = load_seen(path);
+    // Another look may have seen a later state meanwhile.
+    let at = seen_at(&seen, &s.session_id).map_or(s.status_updated_at, |at| at.max(s.status_updated_at));
+    seen.retain(|(i, _)| i != &s.session_id);
+    seen.push((s.session_id.clone(), at));
     let text: String = seen.iter().map(|(i, at)| format!("{i} {at}\n")).collect();
-    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    // In one step: whoever reads a file that is half written takes every session for unseen.
+    // One name under the lock, so that what a killed one left is written over by the next.
+    let new = path.with_extension(if held { "new".into() } else { format!("new{}", std::process::id()) });
+    let write = || {
+        let mut f = std::fs::File::create(&new)?;
+        if let Ok(old) = std::fs::metadata(path) {
+            f.set_permissions(old.permissions())?;
+        }
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+        std::fs::rename(&new, path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        err(e)
+    })
 }
 
 /// `s` as a JSON string, quotes included.
@@ -504,11 +580,61 @@ mod tests {
         assert_eq!(with("shell", 10).attention(None), Attention::Shell);
     }
 
+    /// The ids of `all` (machine, session) in the order of the list, nothing seen.
+    fn listed(all: &[(&str, Session)]) -> Vec<String> {
+        let cfg = crate::config::parse("[[machine]]\nname = \"near\"\n\n[[machine]]\nname = \"far\"\nssh = \"far\"\n").unwrap();
+        let mut rows = all.to_vec();
+        sort(&mut rows, &cfg.machines, |(m, s)| (*m, s, s.attention(None)));
+        rows.into_iter().map(|(_, s)| s.session_id).collect()
+    }
+
+    fn at(id: &str, cwd: &str, started_at: u64, status: &str) -> Session {
+        Session { session_id: id.into(), cwd: cwd.into(), started_at, ..with(status, 10) }
+    }
+
     #[test]
-    fn sorts_waiting_done_busy_idle() {
-        let mut v = vec![Attention::Idle, Attention::Unknown, Attention::Busy, Attention::Shell, Attention::Done, Attention::Waiting];
-        v.sort();
-        assert_eq!(v, [Attention::Waiting, Attention::Done, Attention::Shell, Attention::Busy, Attention::Unknown, Attention::Idle]);
+    fn the_list_goes_by_machine_directory_and_start() {
+        let mut all = vec![
+            ("far", at("f", "/a", 1, "busy")),
+            ("near", at("none", "", 0, "unknown")),
+            ("near", at("b2", "/b", 9, "busy")),
+            ("near", at("b1", "/b", 8, "shell")),
+            ("near", at("a", "/a", 99, "busy")),
+        ];
+        // The machines as in the config, not by the alphabet.
+        assert_eq!(listed(&all), ["a", "b1", "b2", "none", "f"]);
+        // Its turn goes on, ends in a shell, or starts anew: every row keeps its place.
+        for (status, time) in [("busy", 1), ("shell", 5_000), ("busy", 9_000)] {
+            (all[3].1.status, all[3].1.status_updated_at) = (status.into(), time);
+            assert_eq!(listed(&all), ["a", "b1", "b2", "none", "f"], "{status}");
+        }
+        // Without a start, by pid.
+        let pid = |id: &str, pid| Session { pid, ..at(id, "/a", 0, "busy") };
+        assert_eq!(listed(&[("near", pid("p20", 20)), ("near", pid("p3", 3))]), ["p3", "p20"]);
+    }
+
+    #[test]
+    fn what_needs_the_owner_stands_at_the_top() {
+        let said = |id: &str, state: &str| Session { report: Some(Report { state: state.into(), ..Default::default() }), ..at(id, "/a", 1, "busy") };
+        let card = |answers: &[&str], answered: bool| {
+            let answered = answered.then_some(crate::card::Answered { answer: 0, at: 1, sent: true });
+            Session { card: Some(Card { answers: answers.iter().map(|a| a.to_string()).collect(), answered, ..Default::default() }), ..at("x", "/a", 1, "busy") }
+        };
+        for s in [at("x", "/a", 1, "waiting"), at("x", "/a", 1, "idle"), said("x", "blocked"), said("x", "needs-owner"), card(&["Yes", "No"], false)] {
+            assert!(s.needs_owner(s.attention(None)), "{s:?}");
+        }
+        for s in [at("x", "/a", 1, "busy"), at("x", "/a", 1, "shell"), at("x", "/a", 1, "unknown"), said("x", "working"), said("x", "done"), card(&["Yes", "No"], true), card(&[], false)] {
+            assert!(!s.needs_owner(s.attention(None)), "{s:?}");
+        }
+        assert!(!with("idle", 10).needs_owner(Attention::Idle), "looked at");
+        // The row says why, where its state does not.
+        let why = |s: Session| s.asks(s.attention(None)).to_string();
+        assert_eq!([why(said("x", "needs-owner")), why(said("x", "done")), why(card(&["Yes", "No"], false)), why(at("x", "/a", 1, "waiting"))], ["needs-owner", "", "card", ""]);
+        let rows = [said("x", "blocked"), at("x", "/a", 1, "waiting"), at("x", "/a", 1, "busy")];
+        let rolled = |rows: &[Session]| rollup_rows(rows.iter().map(|s| (s, s.attention(None))));
+        assert_eq!([rolled(&rows), rolled(&rows[..1]), rolled(&rows[2..])], ["1 waiting, 1 by card or report", "1 by card or report", "-"]);
+        // Over the machines too, and those at the top in the same order as the rest.
+        assert_eq!(listed(&[("near", at("w", "/a", 1, "busy")), ("far", at("f", "/a", 1, "waiting")), ("near", at("d", "/z", 1, "idle"))]), ["d", "f", "w"]);
     }
 
     #[test]
@@ -538,6 +664,52 @@ mod tests {
         assert_eq!(a(&s), Attention::Done);
         mark_seen(&path, &s).unwrap();
         assert_eq!(load_seen(&path), [("abc".to_string(), 200)]);
+        // An older look that comes late.
+        s.status_updated_at = 150;
+        mark_seen(&path, &s).unwrap();
+        assert_eq!(load_seen(&path), [("abc".to_string(), 200)]);
+    }
+
+    #[test]
+    fn marks_at_the_same_time_are_all_kept_and_no_reader_sees_half() {
+        let dir = Scratch::new("seen-many");
+        let path = dir.join("pud/seen");
+        mark_seen(&path, &Session { session_id: "first".into(), ..with("idle", 1) }).unwrap();
+        std::thread::scope(|t| {
+            let marks: Vec<_> = (0..8)
+                .map(|i| {
+                    let path = &path;
+                    t.spawn(move || mark_seen(path, &Session { session_id: format!("s{i}"), ..with("idle", i) }).unwrap())
+                })
+                .collect();
+            while marks.iter().any(|m| !m.is_finished()) {
+                assert_eq!(seen_at(&load_seen(&path), "first"), Some(1));
+            }
+        });
+        assert_eq!(load_seen(&path).len(), 9);
+        // A stuck lock holds up no mark for good.
+        let held = std::fs::File::open(path.with_extension("lock")).unwrap();
+        held.lock().unwrap();
+        mark_seen(&path, &Session { session_id: "late".into(), ..with("idle", 5) }).unwrap();
+        assert_eq!(seen_at(&load_seen(&path), "late"), Some(5));
+        assert_eq!(std::fs::read_dir(dir.join("pud")).unwrap().count(), 2, "nothing left behind");
+    }
+
+    #[test]
+    fn a_mark_keeps_the_files_mode_and_a_link_to_it() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = Scratch::new("seen-link");
+        let (real, link) = (dir.join("kept"), dir.join("seen"));
+        std::fs::write(&real, "old 1\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&real, &link).unwrap();
+        // What a mark that was killed halfway left.
+        std::fs::write(dir.join("kept.new"), "half").unwrap();
+        mark_seen(&link, &Session { session_id: "a".into(), ..with("idle", 5) }).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "old 1\na 5\n");
+        assert!(!dir.join("kept.new").exists());
     }
 
     #[test]

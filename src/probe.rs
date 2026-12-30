@@ -53,7 +53,9 @@ END { if (!f) fin() }' "${XDG_CONFIG_HOME:-$HOME/.config}/pud/machines.toml" 2>/
 /// `usage=` is a line of pud's `usage` file there, and `usage_dir=` the inode of the Claude config directory that a new
 /// session would use, found as `start` does.
 /// With `PUD_TREE` set (`run_tree`), each session file's subagents follow it as
-/// `sub=<session id>\t<agent-id>\t<meta.json>` lines.
+/// `sub=<session id>\t<agent-id>\t<meta.json>` lines, then `subt=<session id>\t<agent-id>\tstart|wrote\t<when>`: the time of
+/// its first prompt (ISO 8601) and when its transcript was last written (s). Not with `PUD_LEAN`.
+/// Without `PUD_TREE` or `PUD_LEAN`, `subn=<session id>\t<agent-id>` is only which of them run.
 ///
 /// Without `/proc` (macOS), or with `PUD_NOPROC` set (tests): load and memory come from `sysctl`
 /// and `vm_stat`, a session is live when `kill -0` says so, and panes are read with `ps`. Sessions
@@ -95,17 +97,43 @@ want=
 dirs=
 roots=
 subs() {
-  [ -n "$PUD_TREE" ] || return 0
+  [ -n "$PUD_TREE" ] || { [ -n "$PUD_LEAN" ] || subn "$1" "$2"; return 0; }
   sid=$(sed -n 's/.*"sessionId":"\([^"/]*\)".*/\1/p' "$2")
-  [ -n "$sid" ] || return 0
+  # An agent can write these names, and a line break in one would start a line of its own here.
+  case $sid in ''|*[!A-Za-z0-9_-]*) return 0;; esac
   for m in "$1"/projects/*/"$sid"/subagents/agent-*.meta.json; do
     [ -f "$m" ] || continue
     a=${m##*/}
     a=${a%.meta.json}
-    t=$(tr -d '\n\t' < "$m" | head -c 4096)
+    case $a in *[!A-Za-z0-9_-]*) continue;; esac
+    t=$(tr -d '\n\t' < "$m" | head -c 65536)
     # One that a dead session left never says finished: its transcript is quiet, unlike that of one at work.
     case $t in *'"finished":true'*|*'"stoppedByUser":true'*) ;; *) [ -z "$(find "${m%.meta.json}.jsonl" -mmin +30 2>/dev/null)" ] || a="$a quiet";; esac
     printf 'sub=%s\t%s\t%s\n' "$sid" "$a" "$t"
+  done
+  [ -z "$PUD_LEAN" ] || return 0
+  # One grep for all, as a session can have hundreds. What was copied in before the first prompt can be older than the agent.
+  for m in "$1"/projects/*/"$sid"/subagents; do
+    [ -d "$m" ] && [ ! -L "$m" ] || continue
+    (cd "$m" 2>/dev/null || exit
+     LC_ALL=C grep -D skip -H -m 1 '"type":"user"' agent-*.jsonl 2>/dev/null | LC_ALL=C sed -n "s/^\(agent-[^.:]*\)\.jsonl:.*\"timestamp\":\"\([^\"]*\)\".*/subt=$sid$T\1${T}start$T\2/p"
+     { stat -c "subt=$sid$T%n${T}wrote$T%Y" agent-*.jsonl || stat -f "subt=$sid$T%N${T}wrote$T%m" agent-*.jsonl; } 2>/dev/null | grep '^subt=')
+  done
+}
+# Which run, by the same rules: one grep for all, then a look only at those that do not say that they are over.
+subn() {
+  sid=$(sed -n 's/.*"sessionId":"\([^"/]*\)".*/\1/p' "$2")
+  case $sid in ''|*[!A-Za-z0-9_-]*) return 0;; esac
+  for m in "$1"/projects/*/"$sid"/subagents; do
+    [ -d "$m" ] && [ ! -L "$m" ] || continue
+    (cd "$m" 2>/dev/null || exit
+     LC_ALL=C grep -D skip -L -e '"finished":true' -e '"stoppedByUser":true' agent-*.meta.json 2>/dev/null | while IFS= read -r a; do
+       case $a in agent-*.meta.json) ;; *) continue;; esac
+       case ${a%.meta.json} in *[!A-Za-z0-9_-]*) continue;; esac
+       # Longer than `subs` reads, so not in the list either.
+       [ -f "$a" ] && [ "$(tr -d '\n\t' < "$a" | wc -c)" -le 65536 ] && LC_ALL=C grep -q -e '"agentType":"' -e '"description":"' "$a" || continue
+       [ -n "$(find "${a%.meta.json}.jsonl" -mmin +30 2>/dev/null)" ] || printf 'subn=%s\t%s\n' "$sid" "${a%.meta.json}"
+     done)
   done
 }
 while IFS= read -r d; do
@@ -152,7 +180,8 @@ if command -v tmux >/dev/null 2>&1; then
   if [ -n "$s" ]; then echo "tmuxpid=$s"
   elif ! ps -u "$(id -u)" -o comm= 2>/dev/null | grep -q '^\(.*/\)\{0,1\}tmux: server\|^\(.*/\)\{0,1\}tmux$'; then echo tmuxpid=0; fi
 else echo tmux=0; fi
-[ -z "$PUD_LEAN" ] || exit 0
+# The rest of this script is read first: pud still writes it when pipes are small, and would take a broken one for a failure.
+[ -z "$PUD_LEAN" ] || { cat >/dev/null; exit 0; }
 u=${XDG_STATE_HOME:-$HOME/.local/state}/pud/usage
 if [ -s "$u" ]; then
   head -c 4096 "$u" | sed 's/^/usage=/'
@@ -183,20 +212,40 @@ if [ -d "$pr" ]; then
 fi
 db="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db"
 command -v sqlite3 >/dev/null 2>&1 && [ -f "$db" ] || db=
-if [ -n "$PUD_PS" ]; then cat "$PUD_PS"; else ps -e -o pid=,ppid=,rss=,args= 2>/dev/null; fi | awk '
-{ a = $0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ */, "", a) }
-a ~ /(^|[ \/])(claude|pi|opencode|codex|gemini|goose|aider|claude-code|pi-coding-agent|gemini-cli|opencode-ai)([ .\/@]|$)/ { print $1, $2, substr(a, 1, 400) }' |
-while read -r p pp a; do
+# What the command of a pud run started is that run's, such as the stand-ins of a test suite, and no agent of the owner's.
+# One that is the command itself is: between it and the run are only shells and the jail. A run that this probe is in
+# itself counts as none, as it has no others to show.
+rl=${XDG_CACHE_HOME:-$HOME/.cache}/pud/run
+rc=$(cd "$rl" 2>/dev/null && pwd -P)
+if [ -n "$PUD_PS" ]; then cat "$PUD_PS"; else ps -e -o pid=,ppid=,rss=,args= 2>/dev/null; fi | PUD_RL=$rl PUD_RC=${rc:-$rl} awk -v me=$$ '
+{ a = $0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ */, "", a); up[$1] = $2; b = a; sub(/ -- .*/, "", b)
+  if (b ~ /^([^ ]*\/)?bwrap / && (index(b, " --chdir " ENVIRON["PUD_RL"] "/") || index(b, " --chdir " ENVIRON["PUD_RC"] "/"))) run[$1] = 1
+  # pud here, and the shell that holds the script of a run, on any machine.
+  if (a ~ /^([^ ]*\/)?pud (--config [^ ]+ )?run(-jailed)? /) run[$1] = 1
+  if (a ~ /^([^ ]*\/)?[a-z]*sh -[a-z]*c /) { thin[$1] = 1; if (index(a, "pud-peak-")) run[$1] = 1 }
+  if (b ~ /^([^ ]*\/)?(bwrap|systemd-run|setsid|env|nice|timeout) / || b ~ /^([^ ]*\/node )?[^ ]*\/sandbox-runtime\//) thin[$1] = 1 }
+a ~ /(^|[ \/])(claude|pi|opencode|codex|gemini|goose|aider|claude-code|pi-coding-agent|gemini-cli|opencode-ai)([ .\/@]|$)/ { id[++n] = $1; line[n] = substr(a, 1, 400) }
+END { for (p = me; (p in up) && d++ < 64; p = up[p]) delete run[p]
+  for (i = 1; i <= n; i++) {
+    own = far = theirs = d = 0
+    for (p = up[id[i]]; (p in up) && d++ < 64; p = up[p]) if (p in run) { own = 1; if (far) theirs = 1 } else if (!(p in thin)) far = 1
+    if (!theirs) print id[i], up[id[i]], own, line[i]
+  } }' |
+{
+case $(pwd -P)/ in "$rc"/*) rc=;; esac
+while read -r p pp own a; do
   m= c= av=$a
   if [ -z "$PUD_PS" ] && [ -r "/proc/$p/cmdline" ]; then
     m=$(cat "/proc/$p/comm" 2>/dev/null)
     c=$(readlink "/proc/$p/cwd" 2>/dev/null)
+    [ -z "$rc" ] || [ "$own" = 1 ] || case $c in "$rc"/*) continue;; esac
     av=$(tr '\0\n\t' '\037\036 ' < "/proc/$p/cmdline" 2>/dev/null | head -c 2048)
   fi
   t=
   case "$av" in *opencode*) [ -n "$db" ] && [ -n "$c" ] && t=$(sqlite3 -readonly -cmd '.timeout 300' "$db" </dev/null "select title from session where directory = '$(printf %s "$c" | sed "s/'/''/g")' order by time_updated desc limit 1;" 2>/dev/null | head -n 1 | tr '\t' ' ');; esac
   printf 'agentproc=%s %s\t%s\t%s\t%s\t%s\n' "$p" "$pp" "$m" "$c" "$t" "$av"
 done
+}
 if [ -n "$PUD_PS_TREE" ]; then cat "$PUD_PS_TREE"; elif [ -z "$PUD_PS" ]; then ps -e -o "pid=,ppid=,rss=,$et=,args=" 2>/dev/null; fi | awk -v me=$$ -v roots=" $roots " '
 function secs(t,  d, q, n, i, s) { if (split(t, q, "-") == 2) { d = q[1]; t = q[2] } n = split(t, q, ":"); for (i = 1; i <= n; i++) s = s * 60 + q[i]; return d * 86400 + s }
 { id[++n] = $1; pp[$1] = $2; head[$1] = $1 " " $2 " " $3 " " secs($4); a = $0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[0-9:-]+ */, "", a); args[$1] = a
@@ -347,6 +396,8 @@ pub struct Probe {
     pub kids: Vec<tree::Kid>,
     /// (session id, subagent), from `sub=` lines; only from `run_tree`.
     pub subs: Vec<(String, tree::Subagent)>,
+    /// (session id, the id of a subagent of its that runs), from `subn=` lines; not from `run_tree`.
+    pub subs_running: Vec<(String, String)>,
 }
 
 impl Probe {
@@ -452,6 +503,7 @@ pub fn parse(out: &str) -> Result<Probe, String> {
         built: vec![],
         kids: vec![],
         subs: vec![],
+        subs_running: vec![],
     };
     let mut slots: Vec<(u32, &str)> = vec![];
     let (mut ages, mut parents) = (HashMap::<u32, u64>::new(), HashMap::<u32, u32>::new());
@@ -633,7 +685,24 @@ pub fn parse(out: &str) -> Result<Probe, String> {
                 continue;
             }
             "sub" => {
-                p.subs.extend(tree::parse_sub(raw));
+                // Two session files can have one id, as when a jailed one was left by a crash and then resumed.
+                if let Some((sid, a)) = tree::parse_sub(raw) {
+                    match p.subs.iter_mut().find(|(s, b)| *s == sid && b.id == a.id) {
+                        // Of two copies the one that runs.
+                        Some(had) if had.1.finished && !a.finished => had.1 = a,
+                        Some(_) => {}
+                        None => p.subs.push((sid, a)),
+                    }
+                }
+                continue;
+            }
+            "subn" => {
+                let one = raw.trim().split_once('\t').map(|(sid, id)| (sid.to_string(), id.to_string()));
+                p.subs_running.extend(one.filter(|one| !p.subs_running.contains(one)));
+                continue;
+            }
+            "subt" => {
+                tree::sub_time(&mut p.subs, raw);
                 continue;
             }
             "pane" => {
@@ -685,6 +754,8 @@ pub fn parse(out: &str) -> Result<Probe, String> {
             .map(Session::short)
             .unwrap_or_default();
     }
+    // Oldest first, so that none changes its place; those without a time last, in the order of the files.
+    p.subs.sort_by_key(|(_, a)| a.started_at.unwrap_or(u64::MAX));
     // A session whose turn is done while a background shell runs under it is not done.
     for s in p.list.iter_mut() {
         if ["idle", "shell"].contains(&s.status.as_str()) {
@@ -768,6 +839,7 @@ pub fn run_all_with(machines: &[Machine], tree: bool) -> Vec<Result<Probe, Strin
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+    use std::path::Path;
 
     #[test]
     fn reads_probe_output() {
@@ -899,6 +971,99 @@ mod tests {
     }
 
     #[test]
+    fn a_lean_probe_reads_its_script_to_the_end() {
+        // More left after its exit than any pipe holds, as with less in a small one.
+        let script = format!("PUD_TREE=1\nPUD_LEAN=1\nPUD_CLAUDE_DIRS=\n{SCRIPT}\n# {}\n", "x".repeat(2_000_000));
+        let cfg = crate::config::parse("[[machine]]\nname = \"here\"\n").unwrap();
+        let sh = || {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-s");
+            c
+        };
+        let out = crate::ssh::output(&cfg.machines[0], Some(script.as_bytes()), sh).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("\npud_sessions=0\n") && !text.contains("\nlinger="), "{text}");
+    }
+
+    #[test]
+    fn what_a_pud_run_started_is_no_agent_of_the_owners() {
+        let dir = Scratch::new("runs-agents");
+        let copy = dir.join("cache/pud/run/x-1");
+        std::fs::create_dir_all(copy.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        let agents = |ps: Option<&Path>, at: &Path| {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg(SCRIPT).env("PUD_CLAUDE_DIRS", "").env("XDG_CACHE_HOME", dir.join("cache")).env("PUD_PS_TREE", "/dev/null").env_remove("PUD_PS").env_remove("PUD_NOPROC").current_dir(at);
+            if let Some(ps) = ps {
+                c.env("PUD_PS", ps);
+            }
+            let text = String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned();
+            text.lines().filter_map(|l| l.strip_prefix("agentproc=")?.split(' ').next()?.parse().ok()).collect::<Vec<u32>>()
+        };
+        // Under a run, by its jail, its pud here or its script, one that something else there started is left out, and one
+        // that is the command itself is not. No run: another program's jail that only names the folder, a folder that is
+        // only called the same, and pud's other commands.
+        let ps = dir.join("ps");
+        let x = copy.display();
+        // Process numbers that none has, as the probe's own ancestors count as no run.
+        let lines = [
+            format!("90000010 1 9 /usr/bin/bwrap --unshare-all --bind {x} {x} --chdir {x} -- cargo test"),
+            "90000011 90000010 9 target/debug/cli".into(),
+            "90000012 90000011 9 /tmp/bin/claude".into(),
+            "90000020 1 9 /usr/bin/codex".into(),
+            format!("90000030 1 9 bwrap --ro-bind {x} /x --chdir /h/r/x -- claude see --chdir {x}"),
+            "90000031 90000030 9 claude".into(),
+            "90000040 1 9 bwrap --unshare-all --chdir /h/x/pud/run/y -- claude".into(),
+            "90000050 1 9 /usr/bin/pud --config /h/m.toml run --on here -- cargo test".into(),
+            "90000051 90000050 9 claude".into(),
+            "90000052 90000050 9 cargo test".into(),
+            "90000053 90000052 9 claude".into(),
+            "90000060 1 9 pud runs".into(),
+            "90000061 90000060 9 codex".into(),
+            format!("90000070 1 9 /usr/bin/bwrap --unshare-all --chdir {x} -- sh -c codex"),
+            "90000071 90000070 9 bash -lc codex; true".into(),
+            "90000073 90000071 9 timeout 60 codex".into(),
+            "90000072 90000073 9 codex".into(),
+            "90000080 1 9 sh -c exec 3<&0 rm -f /h/pud-peak-7 setsid sh -c x".into(),
+            "90000081 90000080 9 /usr/bin/node /h/lib/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js --settings x -- opencode".into(),
+            "90000082 90000081 9 opencode".into(),
+            "90000083 90000080 9 /bin/sh ./test.sh".into(),
+            "90000084 90000083 9 opencode".into(),
+            // A run that a run's test started.
+            "90000090 90000083 9 pud run -- codex".into(),
+            "90000091 90000090 9 codex".into(),
+        ];
+        std::fs::write(&ps, lines.join("\n") + "\n").unwrap();
+        let seen = agents(Some(&ps), &dir);
+        // Rows are made of the outermost of a nest, so the wrappers that name an agent do not matter here.
+        let is = |pid: u32| seen.contains(&pid);
+        assert!([20, 31, 40, 51, 61, 72, 82].iter().all(|n| is(90000000 + n)), "{seen:?}");
+        assert!(![12, 53, 84, 91].iter().any(|n| is(90000000 + n)), "{seen:?}");
+        // By the directory it runs in, but not to a probe that is in a copy itself.
+        let claude = dir.join("claude");
+        let cat = ["/usr/bin/cat", "/bin/cat"].into_iter().find(|p| Path::new(p).exists()).unwrap();
+        std::os::unix::fs::symlink(cat, &claude).unwrap();
+        let mut running = [copy.join("sub"), dir.join("elsewhere")].map(|at| std::process::Command::new(&claude).current_dir(at).stdin(std::process::Stdio::piped()).spawn().unwrap());
+        // And one there that is the run's own command.
+        let mut run = std::process::Command::new("sh").arg("-c").arg(format!(": pud-peak-7; cd '{}'; exec 3<&0; '{}' <&3 & echo $!; wait", copy.display(), claude.display())).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut pid = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(run.stdout.take().unwrap()), &mut pid).unwrap();
+        let found = [agents(None, &dir), agents(None, &copy)];
+        // Its input ends, and so does it.
+        drop(run.stdin.take());
+        let _ = run.wait();
+        let own = found[0].contains(&pid.trim().parse().unwrap());
+        let is = found.map(|f| running.each_ref().map(|c| f.contains(&c.id())));
+        for c in &mut running {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert!(own, "{pid}");
+        // Without /proc the directory is not known.
+        assert_eq!(is, [[!Path::new("/proc/self").exists(), true], [true, true]]);
+    }
+
+    #[test]
     fn lists_processes_under_agents_but_not_the_probe_and_reads_subagents() {
         let dir = Scratch::new("probe-tree");
         let subs = dir.join("claude/projects/-r-x/s1/subagents");
@@ -907,6 +1072,14 @@ mod tests {
         let me = std::process::id();
         std::fs::write(dir.join("claude/sessions/1.json"), format!("{{\"pid\":{me},\"sessionId\":\"s1\",\"status\":\"idle\"}}")).unwrap();
         std::fs::write(subs.join("agent-a1.meta.json"), "{\"agentType\":\"general\",\n\"description\":\"x\"}").unwrap();
+        // Older than a1, though its file sorts after. The first record was copied in and is older than both.
+        std::fs::write(subs.join("agent-b2.meta.json"), "{\"agentType\":\"second\",\"parentAgentId\":\"a1\"}").unwrap();
+        let said = |at: &str| format!("{{\"type\":\"attachment\",\"timestamp\":\"2026-01-01T00:00:00.000Z\"}}\n{{\"type\":\"user\",\"message\":{{\"content\":\"\\\"timestamp\\\":\\\"x\\\"\"}},\"timestamp\":\"{at}\",\"cwd\":\"/\"}}\n{{\"type\":\"user\",\"timestamp\":\"2026-12-28T00:00:00.000Z\"}}\n");
+        std::fs::write(subs.join("agent-a1.jsonl"), said("2026-12-24T22:00:00.900Z")).unwrap();
+        std::fs::write(subs.join("agent-b2.jsonl"), said("2026-12-24T22:00:00.500Z")).unwrap();
+        // Names that would be lines of their own.
+        std::fs::write(subs.join("agent-c\ncores=zz\nx.meta.json"), "{\"agentType\":\"planted\"}").unwrap();
+        std::fs::write(subs.join("agent-c\ncores=zz\nx.jsonl"), said("2026-12-24T22:00:00.000Z")).unwrap();
         // claude 5000001 runs the shell that runs the probe (its pid is $$, written by the outer
         // sh, which then execs the script under that pid) and a sleep; 5000009 is under nothing.
         let outer = "printf '5000001 1 100 9 claude\\n5000002 5000001 100 9 /bin/zsh -c x shell-snapshots/snapshot-zsh-1.sh && eval '\\''pud ls'\\'' < /dev/null\\n%s 5000002 100 1 sh -s\\n5000003 %s 100 1 ps -e\\n5000004 5000001 100 9 /bin/zsh -c y shell-snapshots/snapshot-zsh-1.sh && eval '\\''sleep 9'\\'' < /dev/null\\n5000005 5000004 100 9 sleep 9\\n5000009 1 100 9 sleep 1\\n' $$ $$ > \"$PUD_PS_TREE\"; exec sh -c \"$0\"";
@@ -927,8 +1100,40 @@ mod tests {
         let kids: Vec<&str> = text.lines().filter(|l| l.starts_with("kid=")).collect();
         assert_eq!(kids, ["kid=5000004 5000001 100 9 s /bin/zsh && eval 'sleep 9' < /dev/null", "kid=5000005 5000004 100 9 - sleep 9"], "{text}");
         let p = parse(&format!("os=Linux\narch=x\ncores=1\nload=0\nmem_total_kb=1\nmem_avail_kb=1\nsessions=0\npud_sessions=0\nclaude=1\n{text}")).unwrap();
-        assert_eq!(p.subs.len(), 1);
-        assert_eq!((p.subs[0].0.as_str(), p.subs[0].1.agent_type.as_str()), ("s1", "general"));
+        let listed: Vec<_> = p.subs.iter().map(|(sid, a)| (sid.as_str(), a.agent_type.as_str(), a.parent.as_str(), a.started_at)).collect();
+        assert_eq!(listed, [("s1", "second", "agent-a1", Some(1_798_149_600_500)), ("s1", "general", "", Some(1_798_149_600_900))], "{text}");
+        assert!(p.subs.iter().all(|(_, a)| a.updated_at.is_some_and(|t| t.abs_diff(crate::session::now_ms()) < 600_000)), "{text}");
+        // Without the tree only their number, by the same rules.
+        std::fs::write(subs.join("agent-d.meta.json"), "{\"agentType\":\"over\",\"finished\":true}").unwrap();
+        std::fs::write(subs.join("agent-e.meta.json"), "{\"agentType\":\"stopped\",\"stoppedByUser\":true}").unwrap();
+        std::fs::write(subs.join("agent-f.meta.json"), "{\"agentType\":").unwrap();
+        std::fs::write(subs.join("agent-g.meta.json"), "{\"agentType\":\"left by a dead session\"}").unwrap();
+        std::fs::write(subs.join("agent-g.jsonl"), "").unwrap();
+        std::fs::File::options().write(true).open(subs.join("agent-g.jsonl")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        // One whose task is long counts and is listed; one past all measure is neither.
+        std::fs::write(subs.join("agent-h.meta.json"), format!("{{\"agentType\":\"wordy\",\"description\":\"{}\"}}", "x".repeat(9_000))).unwrap();
+        std::fs::write(subs.join("agent-i.meta.json"), format!("{{\"agentType\":\"endless\",\"description\":\"{}\"}}", "x".repeat(70_000))).unwrap();
+        // A second session file with the same id, and one in another directory, with a copy of one that runs and another.
+        std::fs::write(dir.join("claude/sessions/2.json"), format!("{{\"pid\":{me},\"sessionId\":\"s1\",\"status\":\"idle\"}}")).unwrap();
+        let other = dir.join("jailed/projects/-r-x/s1/subagents");
+        std::fs::create_dir_all(dir.join("jailed/sessions")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::copy(dir.join("claude/sessions/2.json"), dir.join("jailed/sessions/3.json")).unwrap();
+        for (id, kind) in [("a1", "general"), ("d", "over"), ("k", "elsewhere")] {
+            std::fs::write(other.join(format!("agent-{id}.meta.json")), format!("{{\"agentType\":\"{kind}\"}}")).unwrap();
+        }
+        let both = format!("{}\n{}", dir.join("claude").display(), dir.join("jailed").display());
+        std::fs::write(other.join("agent-a1.jsonl"), said("2026-12-20T22:00:00.000Z")).unwrap();
+        // a1, b2 and h; then a1, k, and d, which is over in the first directory only.
+        for (tree, lines) in [("", 3 + 3 + 3), ("1", 0)] {
+            let out = std::process::Command::new("sh").arg("-c").arg(SCRIPT).env("PUD_CLAUDE_DIRS", &both).env("PUD_TREE", tree).env("PUD_PS", "/dev/null").env("PUD_PS_TREE", "/dev/null").output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert_eq!(text.lines().filter(|l| l.starts_with("subn=s1\tagent-")).count(), lines, "{text}");
+            let p = parse(&format!("os=Linux\narch=x\ncores=1\nload=0\nmem_total_kb=1\nmem_avail_kb=1\nsessions=0\npud_sessions=0\nclaude=1\n{text}")).unwrap();
+            assert_eq!(crate::limits::running(&p, "s1"), 5, "{text}");
+            // The time is that of the copy which is listed.
+            assert!(p.subs.iter().filter(|(_, a)| a.id == "agent-a1").all(|(_, a)| a.started_at == Some(1_798_149_600_900)), "{text}");
+        }
         // The session's pid is this test process, not the fake claude: its file stays idle.
         assert_eq!(p.list[0].why, "");
         let groups = tree::groups(5000001, &p.kids);
