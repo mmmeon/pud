@@ -1280,7 +1280,7 @@ fn only_a_login_can_open_a_connection_to_a_manual_machine() {
         (&["attach", "tidy"], "'attach'"),
         (&["limit", "far", "working", "2"], "limits"),
         (&["facts", "far", "--refresh"], "end=1"),
-        (&["run", "--on", "far", "--get", "out", "--", "echo x >out"], "git -c core.hooksPath=/dev/null receive-pack"),
+        (&["run", "--on", "far", "--get", "out", "--", "echo x >out"], "-c core.alternateRefsCommand=true -c receive.autogc=false receive-pack"),
         (&["run", "--on", "far", "--", "true"], "exec 9>>.git/pud-lock"),
         (&["fetch", "~/proj", "--on", "far"], "git upload-pack"),
         (&["start", "~/proj", "--on", "far", "--send", "--force"], "receive-pack"),
@@ -3384,8 +3384,7 @@ fn a_repos_get_leaves_the_users_files_alone() {
     std::fs::write(&out, "mine").unwrap();
     let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
     let go = |args: &[&str], text: &str| {
-        // Not in the clock tick in which the run starts, or a file was last placed: that is no change that pud can see.
-        let line = format!("sleep 0.05; mkdir -p vendor/lib; for f in vendor/lib/f vendor/new out; do printf {text} > $f; done; exit 0");
+        let line = format!("mkdir -p vendor/lib; for f in vendor/lib/f vendor/new out; do printf {text} > $f; done; exit 0");
         let (code, _, err) = pud_run(&dir, &repo, &[&["run", "--on", "far"], args, &["--", &line]].concat());
         assert_eq!(code, 0, "{err}");
         err
@@ -3396,7 +3395,6 @@ fn a_repos_get_leaves_the_users_files_alone() {
     // Its own file it replaces, until somebody else writes it.
     go(&[], "two");
     assert_eq!(read(&new), "two");
-    std::thread::sleep(std::time::Duration::from_millis(50));
     std::fs::write(&new, "own").unwrap();
     let err = go(&[], "six");
     assert!(err.contains(": vendor/lib, vendor/new, out; "), "{err}");

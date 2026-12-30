@@ -209,7 +209,9 @@ fn put(from: &File, d: &File, name: &Path, shown: &Path, depth: usize, done: &mu
         }
         let made = make(d, name, shown)?;
         let (from, into) = (enter(from, name, shown)?, enter(d, name, shown)?);
-        let names = std::fs::read_dir(&source).and_then(|r| r.map(|e| e.map(|e| e.file_name())).collect::<io::Result<Vec<_>>>()).map_err(failed)?;
+        let mut names = std::fs::read_dir(&source).and_then(|r| r.map(|e| e.map(|e| e.file_name())).collect::<io::Result<Vec<_>>>()).map_err(failed)?;
+        // The order of a listing is the disk's, and what is said about the files should not be.
+        names.sort();
         for n in names {
             put(&from, &into, Path::new(&n), &shown.join(&n), depth + 1, done)?;
         }
@@ -331,6 +333,23 @@ mod tests {
         assert_eq!(fs::metadata(out.join("run")).unwrap().mode() & 0o7777, 0o755);
         assert_eq!(fs::read_link(out.join("link")).unwrap(), Path::new("run"));
         assert_eq!(fs::read_dir(out.join("deep")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn what_stays_is_named_in_the_same_order_on_every_disk() {
+        let names = ["b", "d", "a", "e", "c"];
+        for (n, order) in [names.to_vec(), names.iter().rev().copied().collect(), vec!["a", "b", "c", "d", "e"]].iter().enumerate() {
+            let d = scratch(&format!("order-{n}"));
+            fs::create_dir(d.join("repo/dist")).unwrap();
+            for f in order {
+                fs::write(d.join("stage/dist").join(f), "new").unwrap();
+                fs::write(d.join("repo/dist").join(f), "mine").unwrap();
+            }
+            let top = File::open(d.join("repo")).unwrap();
+            let mut done = Placed { ours: Some(HashMap::new()), ..Default::default() };
+            super::place(&d.join("stage"), &top, Path::new(""), &["dist".into()], &mut done).unwrap();
+            assert_eq!(done.kept, ["a", "b", "c", "d", "e"].map(|f| Path::new("dist").join(f)), "{order:?}");
+        }
     }
 
     #[test]
