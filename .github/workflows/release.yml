@@ -19,6 +19,7 @@ jobs:
   # runs the tests' code, so it gets no right to publish anything
   build:
     strategy:
+      fail-fast: false # so that one run says all that is wrong
       matrix:
         include:
           - { arch: x86_64, runner: ubuntu-24.04 }
@@ -51,7 +52,7 @@ jobs:
           sudo apt-get install -qy tmux git openssh-client musl-tools
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       - name: Build
         run: cargo build --release --locked --target "$TARGET"

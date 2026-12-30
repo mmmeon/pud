@@ -298,9 +298,10 @@ pub fn mark_seen(path: &Path, s: &Session) -> Result<(), String> {
     // Two marks at once would lose one. Without a lock, or when it is held for long, the mark is made all the same.
     let mut held = false;
     let lock = std::fs::File::options().append(true).create(true).open(path.with_extension("lock"));
-    for _ in 0..20 {
+    // 2 s: on a slow disk each mark ahead of this one can take a tenth.
+    for _ in 0..200 {
         match lock.as_ref().map(std::fs::File::try_lock) {
-            Ok(Err(std::fs::TryLockError::WouldBlock)) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Ok(Err(std::fs::TryLockError::WouldBlock)) => std::thread::sleep(std::time::Duration::from_millis(10)),
             got => {
                 held = matches!(got, Ok(Ok(())));
                 break;
