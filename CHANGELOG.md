@@ -2,7 +2,7 @@
 
 What changes for someone who runs pud.
 
-## Unreleased
+## 0.2.0
 
 ### Security
 
